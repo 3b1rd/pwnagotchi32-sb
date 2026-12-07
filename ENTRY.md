@@ -66,7 +66,7 @@ The network reporting system has been overhauled to drastically improve user exp
 * **Process Isolation & Smart Caching**: Data processing is now decoupled from the main loops. This architectural separation and aggressive caching eliminate the legacy system lag and idle bugs that previously caused freezes or slow performance at the beginning of a new epoch.
 
 ## Plugins
-Countless fixes have been implemented across the entire plugin ecosystem. Since it is impossible to list every tweak, you can check full details in the [main image repository](https://github.com/NixPokeFun/pwnagotchi32-sb/) or browse comprehensive descriptions in the [dedicated plugins repository](https://github.com/NixPokeFun/pwnagotchi32-plugins/).
+Countless fixes have been implemented across the entire plugin ecosystem. Since it is impossible to list every tweak, you can check full details in the [main image repository](https://github.com/3b1rd/pwnagotchi32-sb/) or browse comprehensive descriptions in the [dedicated plugins repository](https://github.com/3b1rd/pwnagotchi32-plugins/).
 
 ### Bluetooth Tethering & Status UI
 The ultra-lightweight `bt-pan` script manages background Bluetooth NAP auto-connections via `bluetoothctl` (perfect for handling dynamic phone IPs like the Pixel 10 Pro), while the `control` plugin aggregates these metrics to map them straight onto your display. 
