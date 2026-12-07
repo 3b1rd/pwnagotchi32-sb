@@ -20,7 +20,7 @@ from pwnagotchi.utils import StatusFile
 
 API_URL = "https://api.github.com/repos/%s/releases/latest"
 HTTP_TIMEOUT = 20
-PKG_DEFAULT_REPO = 'NixPokeFun/pwnagotchi32-sb'
+PKG_DEFAULT_REPO = '3b1rd/pwnagotchi32-sb'
 PKG_DEFAULT_BRANCH = 'main'
 PKG_STATE_FILE = '/root/.auto-update-pkg'
 PKG_BIN_STATE_FILE = '/root/.auto-update-pkg-bin'
