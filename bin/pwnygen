@@ -63,7 +63,7 @@ token = ""
 reboot = false
 work_dir = "/opt/auto-update"
 update_pwnagotchi = true
-pwnagotchi_repo = "NixPokeFun/pwnagotchi32-sb"
+pwnagotchi_repo = "3b1rd/pwnagotchi32-sb"
 pwnagotchi_branch = "main"
 
 [main.plugins.control]
