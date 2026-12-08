@@ -79,7 +79,7 @@ def _run(cmd, timeout=3):
 
 
 class BTPan(Plugin):
-    __author__ = "flippedgannet"
+    __author__ = "3b1rd"
     __version__ = "1.0.0"
     __license__ = "GPL3"
     __description__ = "Lightweight Bluetooth PAN auto-connect (pair via bluetoothctl)"

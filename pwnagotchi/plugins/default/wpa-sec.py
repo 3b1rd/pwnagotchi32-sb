@@ -16,7 +16,7 @@ from pwnagotchi.utils import remove_whitelisted
 
 class WpaSec(plugins.Plugin):
     __author__ = '33197631+dadav@users.noreply.github.com'
-    __editor__ = 'flippedgannet'
+    __editor__ = '3b1rd'
     __version__ = '2.2.0'
     __license__ = 'GPL3'
     __description__ = 'Automatically uploads handshakes to https://wpa-sec.stanev.org and displays results.'

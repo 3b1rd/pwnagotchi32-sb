@@ -1,4 +1,5 @@
 import fcntl
+import json
 import logging
 import os
 import socket
@@ -13,10 +14,10 @@ import pwnagotchi
 
 
 class Control(plugins.Plugin):
-    __author__ = "flippedgannet"
-    __version__ = "0.3.0"
+    __author__ = "3b1rd"
+    __version__ = "0.4.0"
     __license__ = "GPL3"
-    __description__ = "Displays interface, blind epochs, Watchdog health, WAN and IP"
+    __description__ = "Displays interface, blind epochs, Watchdog health, WAN, IP, uptime and AI training epochs"
 
     _DNS_PROBE = "one.one.one.one"
     _RAW_PROBE = ("1.1.1.1", 53)
@@ -25,7 +26,7 @@ class Control(plugins.Plugin):
     _DEFAULTS = {
         "iface_pos": "5,32", "blinds_pos": "50,32",
         "health_pos": "80,32", "wan_pos": "100,0", "ip_pos": "0,96",
-        "uptime_pos": "0,110",
+        "uptime_pos": "0,110", "ai_epochs_pos": "125,96",
     }
 
     def __init__(self):
@@ -40,17 +41,22 @@ class Control(plugins.Plugin):
         self._show = {}
         self._positions = {}
         self._has = set()
+        self._ai_path = None
+        self._ai_mtime = None
+        self._ai_epochs = None
 
     def on_loaded(self):
         self.iface = pwnagotchi.config.get("main", {}).get("iface") or self.options.get("interface", "mon0")
-        for key in ("iface", "blinds", "health", "wan", "ip", "uptime"):
-            self._show[key] = bool(self.options.get(key, key != "uptime"))
+        for key in ("iface", "blinds", "health", "wan", "ip", "uptime", "ai_epochs"):
+            self._show[key] = bool(self.options.get(key, key not in ("uptime", "ai_epochs")))
         for key, default in self._DEFAULTS.items():
             self._positions[key] = self._parse_pos(key, default)
         try:
             self._net_interval = max(5, int(self.options.get("net_check_interval", 30)))
         except (TypeError, ValueError):
             self._net_interval = 30
+        ai_nn = (pwnagotchi.config.get("ai", {}) or {}).get("path") or "/root/brain.nn"
+        self._ai_path = os.path.splitext(ai_nn)[0] + ".json"
         self._net_thread = threading.Thread(target=self._net_loop, daemon=True, name="control-net")
         self._net_thread.start()
         logging.info("[control] loaded; iface=%s", self.iface)
@@ -88,6 +94,10 @@ class Control(plugins.Plugin):
             self._add(ui, "control_uptime", Text(color=view.BLACK, value="up:--",
                 position=self._positions["uptime_pos"], font=fonts.Small))
 
+        if self._show.get("ai_epochs"):
+            self._add(ui, "control_ai_epochs", LabeledValue(color=view.BLACK, label="AGE", value="--",
+                position=self._positions["ai_epochs_pos"], label_font=fonts.Bold, text_font=fonts.Medium))
+
     def on_ui_update(self, ui):
         if "control_iface" in self._has:
             ui.set("control_iface", self.iface)
@@ -108,6 +118,25 @@ class Control(plugins.Plugin):
             ui.set("control_ip", (bt or {}).get("ip") or self._local_ip() or "--")
         if "control_uptime" in self._has:
             ui.set("control_uptime", "up:%s" % self._fmt_uptime(pwnagotchi.uptime()))
+        if "control_ai_epochs" in self._has:
+            epochs = self._read_ai_epochs()
+            ui.set("control_ai_epochs", "--" if epochs is None else str(epochs))
+
+    def _read_ai_epochs(self):
+        """Lifetime trained epochs from brain.json (cached, re-read only when the file changes)."""
+        try:
+            mtime = os.stat(self._ai_path).st_mtime
+        except OSError:
+            return self._ai_epochs
+        if mtime == self._ai_mtime:
+            return self._ai_epochs
+        try:
+            with open(self._ai_path, "rt") as fp:
+                self._ai_epochs = int(json.load(fp).get("epochs_trained", 0))
+            self._ai_mtime = mtime
+        except (OSError, ValueError, TypeError) as e:
+            logging.debug("[control] cannot read %s: %s", self._ai_path, e)
+        return self._ai_epochs
 
     @staticmethod
     def _fmt_uptime(seconds):

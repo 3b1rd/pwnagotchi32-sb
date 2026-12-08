@@ -9,7 +9,7 @@ import pwnagotchi.ui.hw as hw
 
 
 class PortraitMode(plugins.Plugin):
-    __author__ = 'flippedgannet (ported from ex18a)'
+    __author__ = '3b1rd (ported from ex18a)'
     __version__ = '1.0.0'
     __license__ = 'GPL3'
     __description__ = 'Shows the Waveshare 2.13" e-paper (V1-V4) upright (122x250) instead of landscape.'

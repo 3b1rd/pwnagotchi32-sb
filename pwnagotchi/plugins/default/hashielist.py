@@ -41,7 +41,7 @@ class Hashielist(plugins.Plugin):
     """
 
     __author__ = 'ex18a - original hashvault & whitelist plugins'
-    __editor__ = 'flippedgannet'
+    __editor__ = '3b1rd'
     __version__ = '1.1.1'
     __description__ = (
         'Unified handshake vault and whitelist manager. Validates pcaps '

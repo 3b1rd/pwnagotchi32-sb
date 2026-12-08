@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """pwnygen - interactive /etc/pwnagotchi/config.toml generator."""
 
+import getpass
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
+import time
 
 
 # --- ANSI styling -----------------------------------------------------------
@@ -32,6 +37,18 @@ PACKAGES_DIR = "/usr/local/share/pwnagotchi/packages"
 # Path written on success.
 CONFIG_PATH = "/etc/pwnagotchi/config.toml"
 
+# Display types understood by pwnagotchi/ui/hw/__init__.py (+ aliases in utils.py).
+DISPLAY_TYPES = (
+    "waveshare_4", "waveshare_3", "waveshare_2", "waveshare_1",
+    "waveshare_4_portrait", "waveshare_3_portrait", "waveshare_2_portrait", "waveshare_1_portrait",
+    "waveshare2in13bc", "waveshare2in13d", "waveshare2in13b_v3", "waveshare2in13b_v4",
+    "waveshare2in13g", "waveshare144lcd", "waveshare35lcd", "waveshare1in54",
+    "waveshare3in7", "waveshare3in52", "waveshare4in2", "waveshare4in2_v2",
+    "waveshare7in5", "waveshare7in5_v2", "waveshareoledlcd",
+    "inky", "papirus", "oledhat", "lcdhat", "dfrobot_1", "dfrobot_2",
+    "spotpear24inch", "displayhatmini",
+)
+
 
 # --- Template --------------------------------------------------------------
 
@@ -51,10 +68,10 @@ filter = ""
 
 [main.notify]
 # Best-effort push notifications for important lifecycle events.
-enabled = false
-webhook_url = ""
-ntfy_topic = ""
-ntfy_server = "https://ntfy.sh"
+enabled = {notify_enabled}
+webhook_url = {notify_webhook}
+ntfy_topic = {notify_ntfy_topic}
+ntfy_server = {notify_ntfy_server}
 timeout = 8
 
 [main.log]
@@ -76,9 +93,15 @@ pwnagotchi_repo = "3b1rd/pwnagotchi32-sb"
 pwnagotchi_branch = "main"
 
 [main.plugins.daily-digest]
-enabled = false
-hour = 9
+enabled = {daily_digest_enabled}
+hour = {daily_digest_hour}
 minute = 0
+digest = {daily_digest_summary}
+handshake_alerts = {handshake_alerts}
+alert_interval = 300
+alert_max_names = 5
+alert_include_ssid = true
+alert_unique_only = true
 
 [main.plugins.control]
 enabled = true
@@ -88,12 +111,14 @@ health = true
 wan = true
 ip = true
 uptime = false
+ai_epochs = {control_ai_epochs}
 iface_pos = "5,32"
 blinds_pos = "50,32"
 health_pos = "80,32"
 wan_pos = "100,0"
 ip_pos = "0,96"
 uptime_pos = "0,110"
+ai_epochs_pos = "125,96"
 net_check_interval = 60
 
 [main.plugins.grid]
@@ -102,8 +127,8 @@ report = false
 
 [main.plugins.watchdog]
 enabled = {watchdog_enabled}
-interface = "wlan0mon"
-monitor_interface = "wlan0mon"
+interface = {main_iface}
+monitor_interface = {main_iface}
 check_interval = 1
 journal_interval = 5
 recovery_cooldown = 180
@@ -121,20 +146,20 @@ whitelist = true
 vault = true
 
 [main.plugins.gps]
-enabled = false
+enabled = {gps_enabled}
 speed = 9600
-device = "/dev/ttyACM0"
+device = {gps_device}
 custom_pos = false
 lat_pos = "132,85"
 lon_pos = "128,95"
 alt_pos = "132,105"
 
 [main.plugins.webgpsmap]
-enabled = false
+enabled = {gps_enabled}
 
 [main.plugins.wpa-sec]
-enabled = false
-api_key = ""
+enabled = {wpa_sec_enabled}
+api_key = {wpa_sec_key}
 api_url = "https://wpa-sec.stanev.org"
 download_results = true
 download_interval = 3600
@@ -149,13 +174,13 @@ dhcp = true
 interval = 60
 
 [main.plugins.memtemp]
-enabled = false
+enabled = {memtemp_enabled}
 scale = "celsius"
 orientation = "horizontal"
 fields = "mem, cpu, temp, freq"
 
 [main.plugins.portrait-mode]
-enabled = false
+enabled = {portrait_enabled}
 persist = true
 
 [main.plugins.pisugarx]
@@ -171,7 +196,7 @@ datetime_position = [0, 92]
 datetime_format = {datetime_format}
 
 [main.plugins.session-stats]
-enabled = false
+enabled = {session_stats_enabled}
 save_directory = "/var/tmp/pwnagotchi/sessions/"
 
 [ai]
@@ -255,7 +280,7 @@ auth = {ui_web_auth}
 username = {ui_web_username}
 password = {ui_web_password}
 origin = ""
-port = 8080
+port = {ui_web_port}
 on_frame = ""
 
 [ui.display]
@@ -317,6 +342,72 @@ def prompt(text, default=""):
     return raw if raw else default
 
 
+def ask_bool(text, default="n"):
+    """Ask a y/n question; re-ask on garbage instead of silently answering 'no'."""
+    while True:
+        raw = prompt(text, default).strip().lower()
+        if raw in ("y", "yes", "true", "1"):
+            return True
+        if raw in ("n", "no", "false", "0"):
+            return False
+        print(f"{C_YELLOW}⚠  Please answer y or n.{C_RESET}")
+
+
+def ask_int(text, default, low, high):
+    while True:
+        raw = prompt(text, str(default))
+        try:
+            value = int(raw)
+        except ValueError:
+            print(f"{C_YELLOW}⚠  Enter a whole number.{C_RESET}")
+            continue
+        if low <= value <= high:
+            return value
+        print(f"{C_YELLOW}⚠  Value must be between {low} and {high}.{C_RESET}")
+
+
+def ask_float(text, default, low, high):
+    while True:
+        raw = prompt(text, str(default))
+        try:
+            value = float(raw)
+        except ValueError:
+            print(f"{C_YELLOW}⚠  Enter a number, e.g. 0.0 or 1.5.{C_RESET}")
+            continue
+        if low <= value <= high:
+            return value
+        print(f"{C_YELLOW}⚠  Value must be between {low} and {high}.{C_RESET}")
+
+
+def ask_choice(text, choices, default):
+    """Ask for one of ``choices`` (case-insensitive); '?' lists the options."""
+    while True:
+        raw = prompt(f"{text} (? to list)", default).strip()
+        if raw == "?":
+            print(f"{C_DIM}   " + ", ".join(choices) + f"{C_RESET}")
+            continue
+        for choice in choices:
+            if raw.lower() == choice.lower():
+                return choice
+        print(f"{C_YELLOW}⚠  Unknown value '{raw}'. Type ? to see the list.{C_RESET}")
+
+
+def ask_match(text, default, pattern, hint):
+    while True:
+        raw = prompt(text, default)
+        if re.fullmatch(pattern, raw):
+            return raw
+        print(f"{C_YELLOW}⚠  {hint}{C_RESET}")
+
+
+def ask_secret(text, default=""):
+    hint = f" {C_DIM}[default: {default}]{C_RESET}" if default else ""
+    raw = getpass.getpass(
+        f"{C_BOLD}{C_BLUE}?[{C_RESET} {C_BOLD}{text}{C_RESET}{hint}\n {C_CYAN}➔{C_RESET} "
+    ).strip()
+    return raw if raw else default
+
+
 def parse_bool(value):
     if isinstance(value, bool):
         return "true" if value else "false"
@@ -348,7 +439,9 @@ def require_root():
 
 
 def _dpkg_installed(pkg):
-    return os.system(f"dpkg -s {pkg} >/dev/null 2>&1") == 0
+    return subprocess.call(
+        ["dpkg", "-s", pkg], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    ) == 0
 
 
 def pisugar_present():
@@ -385,21 +478,32 @@ def install_pisugar_packages():
 
     for deb in debs:
         print(f"{C_CYAN}➔ Installing {os.path.basename(deb)} ...{C_RESET}")
-        rc = os.system(f"dpkg -i '{deb}'")
+        rc = subprocess.call(["dpkg", "-i", deb])
         if rc != 0:
             print(f"{C_YELLOW}⚠  dpkg reported an issue, trying to fix deps (offline)...{C_RESET}")
-            os.system("apt-get install -f -y")
+            subprocess.call(["apt-get", "install", "-f", "-y"])
 
 
 # --- Wizard ----------------------------------------------------------------
+
+def section(title):
+    print(f"\n{C_MAGENTA}{C_BOLD}── {title} ──{C_RESET}")
+
 
 def collect_answers():
     """Run the interactive questionnaire and return a plain dict of answers."""
     answers = {}
 
-    answers["name"] = prompt("Pet's name?", "pwnagotchi")
-    answers["iface"] = prompt("Wi-Fi monitor interface?", "wlan0mon")
-    answers["auto_update"] = prompt("Enable automatic updates (y/n)?", "y")
+    section("General")
+    answers["name"] = ask_match(
+        "Pet's name?", "pwnagotchi", r"[A-Za-z0-9_\-]{1,32}",
+        "Use 1-32 letters, digits, '_' or '-'.",
+    )
+    answers["iface"] = ask_match(
+        "Wi-Fi monitor interface?", "wlan0mon", r"[A-Za-z0-9_.\-]{1,15}",
+        "Interface names are 1-15 characters (letters, digits, '.', '_', '-').",
+    )
+    answers["auto_update"] = ask_bool("Enable automatic updates (y/n)?", "y")
 
     # Kept as-is on purpose: legacy default unchanged.
     answers["home_networks"] = prompt(
@@ -408,32 +512,113 @@ def collect_answers():
     )
     answers["whitelist"] = prompt("Ignored APs / Whitelist (comma separated)?", "")
 
-    answers["watchdog_enabled"] = prompt("Enable brcmf recovery (y/n)?", "y")
-    answers["ai_enabled"] = prompt("Enable AI brain (y/n)?", "y")
-    answers["grid_enabled"] = prompt("Enable Grid reporting (y/n)?", "y")
+    section("Core features")
+    answers["watchdog_enabled"] = ask_bool("Enable brcmf recovery (y/n)?", "y")
+    answers["ai_enabled"] = ask_bool("Enable AI brain (y/n)?", "y")
+    answers["grid_enabled"] = ask_bool("Enable Grid reporting (y/n)?", "y")
+    answers["session_stats"] = ask_bool("Record session statistics graphs (y/n)?", "n")
 
-    answers["display_enabled"] = prompt("Enable physical screen (y/n)?", "y")
-    answers["display_type"] = prompt("Screen model?", "waveshare_4")
-    answers["ui_invert"] = prompt("Invert screen colors (y/n)?", "n")
-    answers["ui_fps"] = prompt("Screen refresh FPS?", "0.0")
+    section("Screen")
+    answers["display_enabled"] = ask_bool("Enable physical screen (y/n)?", "y")
+    if answers["display_enabled"]:
+        answers["display_type"] = ask_choice("Screen model?", DISPLAY_TYPES, "waveshare_4")
+        answers["ui_invert"] = ask_bool("Invert screen colors (y/n)?", "n")
+        answers["ui_fps"] = ask_float("Screen refresh FPS (0 = auto)?", 0.0, 0.0, 30.0)
+        answers["portrait"] = ask_bool("Rotate UI to portrait mode (y/n)?", "n")
+        answers["memtemp"] = ask_bool("Show memory/CPU/temperature on screen (y/n)?", "n")
+        answers["ai_epochs"] = (
+            ask_bool("Show lifetime AI training epochs (AGE) on screen (y/n)?", "n")
+            if answers["ai_enabled"] else False
+        )
+    else:
+        answers["display_type"] = "waveshare_4"
+        answers["ui_invert"] = False
+        answers["ui_fps"] = 0.0
+        answers["portrait"] = False
+        answers["memtemp"] = False
+        answers["ai_epochs"] = False
 
-    answers["web_auth"] = parse_bool(prompt("Password-protect Web UI (y/n)?", "n")) == "true"
+    section("Web UI")
+    answers["web_port"] = ask_int("Web UI port?", 8080, 1, 65535)
+    answers["web_auth"] = ask_bool("Password-protect Web UI (y/n)?", "n")
     if answers["web_auth"]:
         answers["web_username"] = prompt("Web UI username?", "changeme")
-        answers["web_password"] = prompt("Web UI password?", "changeme")
+        while True:
+            password = ask_secret("Web UI password?", "changeme")
+            if password == "changeme":
+                print(f"{C_YELLOW}⚠  'changeme' is the well-known default - consider a real password.{C_RESET}")
+            confirm = ask_secret("Repeat the password")
+            if confirm == password or (not confirm and password == "changeme"):
+                answers["web_password"] = password
+                break
+            print(f"{C_YELLOW}⚠  Passwords do not match, try again.{C_RESET}")
     else:
         answers["web_username"] = "changeme"
         answers["web_password"] = "changeme"
 
-    answers["bt_pan"] = prompt("Bluetooth Tethering (y/n)?", "n")
+    section("Connectivity & integrations")
+    answers["bt_pan"] = ask_bool("Bluetooth Tethering (y/n)?", "n")
 
-    pisugar_enabled = parse_bool(prompt("Do you have a PiSugar battery board (y/n)?", "n")) == "true"
+    answers["wpa_sec"] = ask_bool("Upload handshakes to wpa-sec.stanev.org (y/n)?", "n")
+    if answers["wpa_sec"]:
+        answers["wpa_sec_key"] = ask_match(
+            "wpa-sec API key (32 characters)?", "", r"[A-Za-z0-9]{32}",
+            "The wpa-sec key is exactly 32 letters/digits (find it on the site, 'Get key').",
+        )
+    else:
+        answers["wpa_sec_key"] = ""
+
+    answers["gps"] = ask_bool("Do you have a GPS module (y/n)?", "n")
+    if answers["gps"]:
+        answers["gps_device"] = ask_match(
+            "GPS serial device?", "/dev/ttyACM0", r"/dev/[A-Za-z0-9_./\-]+",
+            "Enter a device path such as /dev/ttyACM0 or /dev/ttyUSB0.",
+        )
+    else:
+        answers["gps_device"] = "/dev/ttyACM0"
+
+    section("Notifications")
+    answers["notify"] = ask_bool("Enable push notifications (ntfy / webhook) (y/n)?", "n")
+    answers["notify_ntfy_topic"] = ""
+    answers["notify_ntfy_server"] = "https://ntfy.sh"
+    answers["notify_webhook"] = ""
+    answers["handshake_alerts"] = False
+    answers["daily_digest"] = False
+    answers["daily_digest_hour"] = 9
+    if answers["notify"]:
+        answers["notify_ntfy_topic"] = ask_match(
+            "ntfy topic (empty to skip ntfy)?", "", r"[A-Za-z0-9_\-]{0,64}",
+            "ntfy topics may contain letters, digits, '_' and '-'.",
+        )
+        if answers["notify_ntfy_topic"]:
+            answers["notify_ntfy_server"] = ask_match(
+                "ntfy server?", "https://ntfy.sh", r"https?://\S+",
+                "Enter a full URL starting with http:// or https://.",
+            ).rstrip("/")
+        answers["notify_webhook"] = ask_match(
+            "Generic webhook URL (empty to skip)?", "", r"(https?://\S+)?",
+            "Enter a full URL starting with http:// or https://, or leave empty.",
+        )
+        if not (answers["notify_ntfy_topic"] or answers["notify_webhook"]):
+            print(f"{C_YELLOW}⚠  Neither ntfy nor webhook set - notifications stay disabled.{C_RESET}")
+            answers["notify"] = False
+    if answers["notify"]:
+        answers["handshake_alerts"] = ask_bool("Notify about new handshakes (y/n)?", "y")
+        answers["daily_digest"] = ask_bool("Send a daily health digest (y/n)?", "y")
+        if answers["daily_digest"]:
+            answers["daily_digest_hour"] = ask_int("Digest hour (0-23)?", 9, 0, 23)
+
+    section("Battery")
+    pisugar_enabled = ask_bool("Do you have a PiSugar battery board (y/n)?", "n")
     answers["pisugar_enabled"] = pisugar_enabled
 
     if pisugar_enabled:
-        dt_enabled = parse_bool(prompt("Enable datetime on screen (y/n)?", "n")) == "true"
+        dt_enabled = ask_bool("Enable datetime on screen (y/n)?", "n")
         if dt_enabled:
-            answers["datetime_format"] = prompt("Datetime format?", "%H:%M %d-%m")
+            answers["datetime_format"] = ask_match(
+                "Datetime format?", "%H:%M %d-%m", r"[^\"\\\n]{1,32}",
+                "Use a strftime format up to 32 characters, without quotes or backslashes.",
+            )
         else:
             answers["datetime_format"] = "%H:%M %d-%m"
         answers["datetime_enabled"] = dt_enabled
@@ -454,28 +639,89 @@ def render_config(answers):
             [],
         ),
         main_whitelist=parse_list(answers["whitelist"], []),
+        notify_enabled=parse_bool(answers["notify"]),
+        notify_webhook=toml_string(answers["notify_webhook"]),
+        notify_ntfy_topic=toml_string(answers["notify_ntfy_topic"]),
+        notify_ntfy_server=toml_string(answers["notify_ntfy_server"]),
+        # One plugin serves both: it must load if either feature is wanted.
+        daily_digest_enabled=parse_bool(answers["daily_digest"] or answers["handshake_alerts"]),
+        daily_digest_hour=answers["daily_digest_hour"],
+        daily_digest_summary=parse_bool(answers["daily_digest"]),
+        handshake_alerts=parse_bool(answers["handshake_alerts"]),
+        control_ai_epochs=parse_bool(answers["ai_epochs"]),
         ai_enabled=parse_bool(answers["ai_enabled"]),
         grid_enabled=parse_bool(answers["grid_enabled"]),
+        session_stats_enabled=parse_bool(answers["session_stats"]),
         ui_display_enabled=parse_bool(answers["display_enabled"]),
         ui_display_type=toml_string(answers["display_type"]),
         ui_invert=parse_bool(answers["ui_invert"]),
-        ui_fps=answers["ui_fps"],
+        ui_fps=float(answers["ui_fps"]),
+        ui_web_port=int(answers["web_port"]),
         ui_web_auth=parse_bool(answers["web_auth"]),
         ui_web_username=toml_string(answers["web_username"]),
         ui_web_password=toml_string(answers["web_password"]),
         bt_pan_enabled=parse_bool(answers["bt_pan"]),
         watchdog_enabled=parse_bool(answers["watchdog_enabled"]),
+        wpa_sec_enabled=parse_bool(answers["wpa_sec"]),
+        wpa_sec_key=toml_string(answers["wpa_sec_key"]),
+        gps_enabled=parse_bool(answers["gps"]),
+        gps_device=toml_string(answers["gps_device"]),
+        memtemp_enabled=parse_bool(answers["memtemp"]),
+        portrait_enabled=parse_bool(answers["portrait"]),
         pisugarx_enabled="true" if answers["pisugar_enabled"] else "false",
         datetime_enabled="true" if answers["datetime_enabled"] else "false",
         datetime_format=toml_string(answers["datetime_format"]),
     )
 
 
-def write_config(content):
+def validate_config(content):
+    """Parse the generated TOML so a bad answer can never brick the unit."""
     try:
-        with open(CONFIG_PATH, "w") as fp:
+        import tomllib as toml_parser          # Python 3.11+
+        toml_parser.loads(content)
+        return True, ""
+    except ImportError:
+        pass
+    except Exception as exc:
+        return False, str(exc)
+    try:
+        import tomlkit                         # already a pwnagotchi dependency
+        tomlkit.parse(content)
+        return True, ""
+    except ImportError:
+        return True, ""                        # nothing to validate with
+    except Exception as exc:
+        return False, str(exc)
+
+
+def backup_existing():
+    """Copy an existing config.toml aside before it is overwritten."""
+    if not os.path.isfile(CONFIG_PATH):
+        return None
+    backup = f"{CONFIG_PATH}.bak-{time.strftime('%Y%m%d-%H%M%S')}"
+    try:
+        shutil.copy2(CONFIG_PATH, backup)
+        return backup
+    except OSError as exc:
+        print(f"{C_YELLOW}⚠  Could not back up the old config: {exc}{C_RESET}")
+        return None
+
+
+def write_config(content):
+    tmp_path = CONFIG_PATH + ".tmp"
+    try:
+        os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
+        backup = backup_existing()
+        # Write next to the target and rename, so a power cut mid-write
+        # can never leave a truncated config.toml behind.
+        with open(tmp_path, "w") as fp:
             fp.write(content)
+            fp.flush()
+            os.fsync(fp.fileno())
+        os.replace(tmp_path, CONFIG_PATH)
         print(f"\n{C_GREEN}{C_BOLD}✔  Success:{C_RESET} {CONFIG_PATH} successfully updated!")
+        if backup:
+            print(f"{C_DIM}   Previous config saved to {backup}{C_RESET}")
         return True
     except PermissionError:
         print(
@@ -484,7 +730,28 @@ def write_config(content):
         )
     except OSError as exc:
         print(f"\n{C_RED}{C_BOLD}✖  Error writing file:{C_RESET} {exc}")
+    try:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+    except OSError:
+        pass
     return False
+
+
+def print_summary(answers):
+    def yn(value):
+        return f"{C_GREEN}on{C_RESET}" if value else f"{C_DIM}off{C_RESET}"
+
+    section("Summary")
+    print(f"  name: {answers['name']}   iface: {answers['iface']}")
+    print(f"  screen: {yn(answers['display_enabled'])} ({answers['display_type']})   "
+          f"web UI port: {answers['web_port']}   web auth: {yn(answers['web_auth'])}")
+    print(f"  AI: {yn(answers['ai_enabled'])}   grid: {yn(answers['grid_enabled'])}   "
+          f"watchdog: {yn(answers['watchdog_enabled'])}   auto-update: {yn(answers['auto_update'])}")
+    print(f"  wpa-sec: {yn(answers['wpa_sec'])}   gps: {yn(answers['gps'])}   "
+          f"bt-pan: {yn(answers['bt_pan'])}   PiSugar: {yn(answers['pisugar_enabled'])}")
+    print(f"  notifications: {yn(answers['notify'])}   handshake alerts: {yn(answers['handshake_alerts'])}   "
+          f"daily digest: {yn(answers['daily_digest'])}")
 
 
 def main():
@@ -494,24 +761,32 @@ def main():
 
     try:
         answers = collect_answers()
+
+        generated_config = render_config(answers)
+        ok, error = validate_config(generated_config)
+        if not ok:
+            print(f"\n{C_RED}{C_BOLD}✖  Generated config is not valid TOML:{C_RESET} {error}")
+            print("   Nothing was written. Please re-run pwnygen and check your answers.")
+            sys.exit(1)
+
+        print_summary(answers)
+        print(f"\n{C_YELLOW}{C_BOLD}Configuration generation complete!{C_RESET}")
+        confirm = ask_bool(
+            f"{C_RED}{C_BOLD}Overwrite {CONFIG_PATH}? (y/n){C_RESET}",
+            "n",
+        )
     except (KeyboardInterrupt, EOFError):
         print(f"\n{C_MAGENTA}Aborted.{C_RESET}")
         sys.exit(130)
 
-    generated_config = render_config(answers)
-
-    print(f"\n{C_YELLOW}{C_BOLD}Configuration generation complete!{C_RESET}")
-    confirm = prompt(
-        f"{C_RED}{C_BOLD}Overwrite {CONFIG_PATH}? (y/n){C_RESET}",
-        "no",
-    ).strip().lower()
-
-    if not confirm.startswith("y"):
+    if not confirm:
         print(f"\n{C_MAGENTA}Aborted. No changes were made.{C_RESET}")
         return
 
     if not write_config(generated_config):
-        return
+        sys.exit(1)
+
+    print(f"{C_DIM}   Restart to apply: sudo systemctl restart pwnagotchi{C_RESET}")
 
     if answers["pisugar_enabled"]:
         if pisugar_present():

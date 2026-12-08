@@ -43,6 +43,12 @@ pwnagotchi_branch = "main"
 enabled = false
 hour = 9
 minute = 0
+digest = true
+handshake_alerts = false
+alert_interval = 300
+alert_max_names = 5
+alert_include_ssid = true
+alert_unique_only = true
 
 [main.plugins.control]
 enabled = true
@@ -58,6 +64,8 @@ health_pos = "80,32"
 wan_pos = "100,0"
 ip_pos = "0,96"
 uptime_pos = "0,110"
+ai_epochs = false
+ai_epochs_pos = "125,96"
 net_check_interval = 60
 
 [main.plugins.grid]

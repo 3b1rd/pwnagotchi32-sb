@@ -192,7 +192,7 @@ def update_data(last_session):
       'uname': subprocess.getoutput('uname -a'),
       'brain': brain,
       'version': getattr(pwnagotchi, '__version__'),
-      'build': 'pwnagotchi-ai32 by flippedgannet',
+      'build': 'pwnagotchi-ai32 by 3b1rd',
       'plugins': plugins_enabled,
       'language': language,
   }

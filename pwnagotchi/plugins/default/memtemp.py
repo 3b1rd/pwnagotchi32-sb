@@ -13,7 +13,7 @@ import logging
 
 class MemTemp(plugins.Plugin):
     __author__ = 'https://github.com/xenDE'
-    __editor__ = 'flippedgannet'
+    __editor__ = '3b1rd'
     __version__ = '1.0.3'
     __license__ = 'GPL3'
     __description__ = 'A plugin that displays memory/cpu usage, temperature and frequency'

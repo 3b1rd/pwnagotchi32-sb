@@ -45,7 +45,7 @@ def parse_pcap(filename):
 
 class Grid(plugins.Plugin):
     __author__ = 'evilsocket@gmail.com'
-    __editor__ = 'flippedgannet'
+    __editor__ = '3b1rd'
     __version__ = '1.1.0'
     __license__ = 'GPL3'
     __description__ = 'Plugin to report unit status and detected networks to opwngrid.xyz'

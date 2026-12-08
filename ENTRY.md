@@ -36,7 +36,7 @@ You can manage your device settings and files using the following paths:
 
 ## Terminal Commands
 You can interactively manage the core features, battery power modules, and states of your device directly from the CLI using the following built-in commands:
-* `pwnygen` - The most essential; launches an interactive generator to create or modify your config.toml configuration file. This utility is also required for configuring PiSugar power management packages, triggering interactive **debconf** terminal windows to easily select your specific hardware revision.
+* `pwnygen` - The most essential; launches an interactive generator to create or modify your config.toml configuration file. Answers are validated (screen model list via `?`, FPS, ports, API keys, URLs), the generated TOML is checked before writing, and the previous config is saved as `config.toml.bak-<timestamp>`. It also covers notifications (with handshake alerts and the daily digest), wpa-sec, GPS, portrait mode, memtemp, AI epochs on screen and session stats. This utility is also required for configuring PiSugar power management packages, triggering interactive **debconf** terminal windows to easily select your specific hardware revision.
 * `pwnystatus` - Displays the current operational status, active modes, and health metrics of the unit.
 * `pwnyauto` - Forces the device back into automatic scanning and network interaction mode.
 * `pwnykill` - Safely stops the main Pwnagotchi processes, AI scripts, and active routines.
@@ -101,7 +101,7 @@ The ultra-lightweight `bt-pan` script manages background Bluetooth NAP auto-conn
    net_check_interval = 30
    ```
 
-When connected, the `control` UI automatically updates the status line to `WAN: BT` and displays the dynamic Bluetooth IP address. This allows you to immediately access the Pwnagotchi Web UI at port `8080` right from your phone's browser on the move. Set `uptime = true` to also show how long the unit has been running since its last boot (`up:2d03h`, `up:45m`, ...), handy for spotting a watchdog-triggered reboot at a glance.
+When connected, the `control` UI automatically updates the status line to `WAN: BT` and displays the dynamic Bluetooth IP address. This allows you to immediately access the Pwnagotchi Web UI at port `8080` right from your phone's browser on the move. Set `ai_epochs = true` to show the lifetime number of AI training epochs (`AGE`, read from `brain.json`, position `ai_epochs_pos`, default `125,96`). Set `uptime = true` to also show how long the unit has been running since its last boot (`up:2d03h`, `up:45m`, ...), handy for spotting a watchdog-triggered reboot at a glance.
 
 ### Notifications & Daily Digest
 
@@ -124,6 +124,18 @@ Three subsystems (`watchdog`, `auto-update`, `pisugarx`) can push a short, best-
    enabled = true
    hour = 9
    minute = 0
+   ```
+
+3. **Handshake alerts** (option of the same `daily-digest` plugin, new in 32.235) push a short message when new handshakes are captured. Events are batched (one message per `alert_interval` seconds, default 5 minutes) so a busy spot never floods your phone, and by default each AP is reported once per session. Set `digest = false` if you want only the alerts and no daily summary.
+   ```toml
+   [main.plugins.daily-digest]
+   enabled = true
+   digest = true               # the once-a-day summary
+   handshake_alerts = true
+   alert_interval = 300        # minimum seconds between alerts
+   alert_max_names = 5         # AP names listed per message
+   alert_include_ssid = true   # false = report BSSIDs only
+   alert_unique_only = true    # report each AP once per session
    ```
 
 ### Auto-Update

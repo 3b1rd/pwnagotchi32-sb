@@ -88,6 +88,8 @@ def pwnagotchi_cli():
         agent.mode = 'auto'
         agent.start()
 
+        consecutive_errors = 0
+
         while True:
             try:
                 # Reconnaissance scan
@@ -128,13 +130,23 @@ def pwnagotchi_cli():
                 logging.info("Exiting main loop due to system restart request.")
                 sys.exit(0)
             except Exception as e:
-                if str(e).find("wifi.interface not set") > 0:
+                if "wifi.interface not set" in str(e):
                     logging.exception("main loop exception due to unavailable wifi device (%s)", e)
                     logging.info("sleeping 60 seconds then advancing to next epoch...")
                     time.sleep(60)
                     agent.next_epoch()
                 else:
                     logging.exception("main loop exception (%s)", e)
+                    # Back off instead of spinning: a persistent error used to
+                    # re-raise immediately and flood the log / burn the CPU.
+                    consecutive_errors += 1
+                    delay = min(5 * consecutive_errors, 60)
+                    logging.info("backing off %ds after %d consecutive error(s) ...",
+                                 delay, consecutive_errors)
+                    time.sleep(delay)
+                    continue
+            else:
+                consecutive_errors = 0
 
     def add_parsers(parser):
         """

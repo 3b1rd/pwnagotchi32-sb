@@ -6,7 +6,7 @@ import pwnagotchi.ui.faces as faces
 from pwnagotchi import notify
 
 class Watchdog(plugins.Plugin):
-    __author__ = "flippedgannet"
+    __author__ = "3b1rd"
     __version__ = "2.0.0"
     __license__ = "GPL3"
     __description__ = "Combined Wi-Fi, Broadcom and Bettercap watchdog"
