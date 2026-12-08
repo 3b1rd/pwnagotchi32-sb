@@ -12,6 +12,15 @@ whitelist = []
 home_networks = []
 filter = ""
 
+[main.notify]
+# Best-effort push notifications for important lifecycle events (watchdog
+# reboots, applied updates, critical battery). See pwnagotchi/notify.py.
+enabled = false
+webhook_url = ""
+ntfy_topic = ""
+ntfy_server = "https://ntfy.sh"
+timeout = 8
+
 [main.log]
 path = "/var/log/pwnagotchi.log"
 
@@ -30,6 +39,11 @@ update_pwnagotchi = true
 pwnagotchi_repo = "3b1rd/pwnagotchi32-sb"
 pwnagotchi_branch = "main"
 
+[main.plugins.daily-digest]
+enabled = false
+hour = 9
+minute = 0
+
 [main.plugins.control]
 enabled = true
 iface = true
@@ -37,11 +51,13 @@ blinds = true
 health = true
 wan = true
 ip = true
+uptime = false
 iface_pos = "5,32"
 blinds_pos = "50,32"
 health_pos = "80,32"
 wan_pos = "100,0"
 ip_pos = "0,96"
+uptime_pos = "0,110"
 net_check_interval = 60
 
 [main.plugins.grid]

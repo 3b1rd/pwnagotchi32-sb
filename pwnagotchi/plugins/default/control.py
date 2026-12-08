@@ -25,6 +25,7 @@ class Control(plugins.Plugin):
     _DEFAULTS = {
         "iface_pos": "5,32", "blinds_pos": "50,32",
         "health_pos": "80,32", "wan_pos": "100,0", "ip_pos": "0,96",
+        "uptime_pos": "0,110",
     }
 
     def __init__(self):
@@ -42,8 +43,8 @@ class Control(plugins.Plugin):
 
     def on_loaded(self):
         self.iface = pwnagotchi.config.get("main", {}).get("iface") or self.options.get("interface", "mon0")
-        for key in ("iface", "blinds", "health", "wan", "ip"):
-            self._show[key] = bool(self.options.get(key, True))
+        for key in ("iface", "blinds", "health", "wan", "ip", "uptime"):
+            self._show[key] = bool(self.options.get(key, key != "uptime"))
         for key, default in self._DEFAULTS.items():
             self._positions[key] = self._parse_pos(key, default)
         try:
@@ -83,6 +84,9 @@ class Control(plugins.Plugin):
         if self._show.get("ip"):
             self._add(ui, "control_ip", LabeledValue(color=view.BLACK, label="IP:", value="--",
                 position=self._positions["ip_pos"], label_font=fonts.Bold, text_font=fonts.Medium))
+        if self._show.get("uptime"):
+            self._add(ui, "control_uptime", Text(color=view.BLACK, value="up:--",
+                position=self._positions["uptime_pos"], font=fonts.Small))
 
     def on_ui_update(self, ui):
         if "control_iface" in self._has:
@@ -102,6 +106,19 @@ class Control(plugins.Plugin):
             ui.set("control_wan", status)
         if "control_ip" in self._has:
             ui.set("control_ip", (bt or {}).get("ip") or self._local_ip() or "--")
+        if "control_uptime" in self._has:
+            ui.set("control_uptime", "up:%s" % self._fmt_uptime(pwnagotchi.uptime()))
+
+    @staticmethod
+    def _fmt_uptime(seconds):
+        days, rem = divmod(int(seconds), 86400)
+        hours, rem = divmod(rem, 3600)
+        minutes = rem // 60
+        if days:
+            return "%dd%02dh" % (days, hours)
+        if hours:
+            return "%dh%02dm" % (hours, minutes)
+        return "%dm" % minutes
 
     def _watchdog_state(self):
         plugin = plugins.loaded.get("watchdog")

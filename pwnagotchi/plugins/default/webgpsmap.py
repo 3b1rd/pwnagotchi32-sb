@@ -327,8 +327,15 @@ class PositionFile:
         returns the password from file.pcap.cracked or None
         """
         return_pass = None
-        # 2do: make better filename split/remove extension because this one has problems with "." in path
-        base_filename, ext1, ext2 = re.split('\.', self._file)
+        # Strip the known position-file suffix rather than splitting on every
+        # '.' in the path: a '.' anywhere else (e.g. in the SSID) used to make
+        # re.split() return more than 3 parts and crash on unpacking.
+        for suffix in ('.gps.json', '.geo.json'):
+            if self._file.endswith(suffix):
+                base_filename = self._file[: -len(suffix)]
+                break
+        else:
+            base_filename, _ = os.path.splitext(self._file)
         password_file_path = base_filename + ".pcap.cracked"
         if os.path.isfile(password_file_path):
             try:

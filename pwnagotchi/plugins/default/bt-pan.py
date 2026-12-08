@@ -454,3 +454,8 @@ class BTPan(Plugin):
         if shutil.which("dhcpcd"):
             _run(["dhcpcd", "-k", iface])
         _run(["pkill", "-f", f"dhclient.* {iface}$"])
+        for conf in ("/tmp/bt-pan-dhcpcd.conf", "/tmp/bt-pan-dhclient.conf"):
+            try:
+                os.remove(conf)
+            except OSError:
+                pass

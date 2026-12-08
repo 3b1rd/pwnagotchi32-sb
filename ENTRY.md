@@ -96,10 +96,35 @@ The ultra-lightweight `bt-pan` script manages background Bluetooth NAP auto-conn
    wan_pos = "100,0"
    ip = true
    ip_pos = "0,96"
+   uptime = false
+   uptime_pos = "0,110"
    net_check_interval = 30
    ```
 
-When connected, the `control` UI automatically updates the status line to `WAN: BT` and displays the dynamic Bluetooth IP address. This allows you to immediately access the Pwnagotchi Web UI at port `8080` right from your phone's browser on the move.
+When connected, the `control` UI automatically updates the status line to `WAN: BT` and displays the dynamic Bluetooth IP address. This allows you to immediately access the Pwnagotchi Web UI at port `8080` right from your phone's browser on the move. Set `uptime = true` to also show how long the unit has been running since its last boot (`up:2d03h`, `up:45m`, ...), handy for spotting a watchdog-triggered reboot at a glance.
+
+### Notifications & Daily Digest
+
+Three subsystems (`watchdog`, `auto-update`, `pisugarx`) can push a short, best-effort notification through a shared `pwnagotchi.notify` helper whenever something important happens: a watchdog-triggered reboot (or a suppressed one, when the reboot budget is exhausted), an applied update, or a critical-battery shutdown. It is disabled by default and adds nothing to the UI; it simply fires a background HTTP request, so it can never block or crash the caller.
+
+1. **Enable it in `/etc/pwnagotchi/config.toml`:**
+   ```toml
+   [main.notify]
+   enabled = true
+   webhook_url = ""        # POSTs {"title", "message"} as JSON to any generic webhook
+   ntfy_topic = ""         # or push a plain message to https://ntfy.sh/<topic> (or your own server)
+   ntfy_server = "https://ntfy.sh"
+   timeout = 8
+   ```
+   Fill in `webhook_url`, `ntfy_topic`, or both - whichever you have set up.
+
+2. **Daily Digest** (`daily-digest` plugin) rides on the same helper: once a day, at a configurable time, it sends a one-line summary of the unit's health - uptime, handshakes captured in the last 24h, and watchdog reset count.
+   ```toml
+   [main.plugins.daily-digest]
+   enabled = true
+   hour = 9
+   minute = 0
+   ```
 
 ### Auto-Update
 
@@ -116,7 +141,7 @@ The bundled executables are downloaded from `bin/pwnagotchi` and `bin/pwnygen` i
    token = ""
    reboot = false
    update_pwnagotchi = true
-   pwnagotchi_repo = "NixPokeFun/pwnagotchi32-sb"
+   pwnagotchi_repo = "3b1rd/pwnagotchi32-sb"
    pwnagotchi_branch = "main"
    ```
    If the plugin is not included in your image, copy `auto-update.py` to `/home/pi/custom_plugins/`.
@@ -127,7 +152,7 @@ The bundled executables are downloaded from `bin/pwnagotchi` and `bin/pwnygen` i
    - `token` - optional GitHub API token.
    - `reboot` - defaults to `false`; source-based updates restart the Pwnagotchi service instead of rebooting the device.
    - `update_pwnagotchi` - enables updates for the Python package and the bundled `pwnagotchi`/`pwnygen` executables.
-   - `pwnagotchi_repo` / `pwnagotchi_branch` - source repository and branch; default to `NixPokeFun/pwnagotchi32-sb` and `main`.
+   - `pwnagotchi_repo` / `pwnagotchi_branch` - source repository and branch; default to `3b1rd/pwnagotchi32-sb` and `main`.
    - `pwnagotchi_dir` - optional override for the installed Python package directory.
    - `work_dir` - optional staging directory; defaults to `/opt/auto-update`.
    - `repos` - optional override for the `bettercap` and `pwngrid` release repositories.

@@ -8,6 +8,7 @@ from flask import abort, render_template_string
 import pwnagotchi
 import pwnagotchi.plugins as plugins
 import pwnagotchi.ui.fonts as fonts
+from pwnagotchi import notify
 from pwnagotchi.ui.components import LabeledValue
 from pwnagotchi.ui.view import BLACK
 
@@ -212,6 +213,10 @@ class PiSugarServer:
 
                 if self.lowpower_shutdown and (self.battery_level < self.lowpower_shutdown_level):
                     logging.info("[PiSugarX] Low power threshold reached. Triggering shutdown.")
+                    notify.send(
+                        "Battery at %s%%, shutting down (threshold %s%%)." % (
+                            self.battery_level, self.lowpower_shutdown_level),
+                        title="pisugarx")
                     self.shutdown()
                     pwnagotchi.shutdown()
 

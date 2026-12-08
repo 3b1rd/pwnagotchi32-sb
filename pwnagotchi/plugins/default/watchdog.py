@@ -3,6 +3,7 @@ from collections import deque
 import pwnagotchi
 from pwnagotchi import plugins
 import pwnagotchi.ui.faces as faces
+from pwnagotchi import notify
 
 class Watchdog(plugins.Plugin):
     __author__ = "flippedgannet"
@@ -332,10 +333,14 @@ class Watchdog(plugins.Plugin):
             self.reboot_times.popleft()
         if len(self.reboot_times) >= self.reboot_max:
             self._set("LOCK", "reboot budget exhausted")
-            logging.critical("[watchdog] reboot suppressed: %s", reason); return
+            logging.critical("[watchdog] reboot suppressed: %s", reason)
+            notify.send("Reboot budget exhausted, recovery suppressed: %s" % reason,
+                        title="watchdog")
+            return
         self.reboot_times.append(now)
         self._set("BOOT", reason)
         self._diagnostics(reason)
+        notify.send("Rebooting after recovery failure: %s" % reason, title="watchdog")
         try:
             if self.agent and hasattr(self.agent, "view"):
                 ui = self.agent.view()

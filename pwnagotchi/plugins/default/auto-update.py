@@ -16,6 +16,7 @@ import requests
 
 import pwnagotchi
 import pwnagotchi.plugins as plugins
+from pwnagotchi import notify
 from pwnagotchi.utils import StatusFile
 
 API_URL = "https://api.github.com/repos/%s/releases/latest"
@@ -32,7 +33,7 @@ CHECKSUM_EXT = ('.sha256', '.sha256sum', '.sha256sums')
 # Default repositories. Can be overridden in config.toml:
 # main.plugins.auto-update.repos = [...]  (see DEFAULT_REPOS for the format)
 DEFAULT_REPOS = [
-    {'repo': 'NixPokeFun/bettercap', 'name': 'bettercap', 'service': 'bettercap',
+    {'repo': '3b1rd/bettercap', 'name': 'bettercap', 'service': 'bettercap',
      'version_cmd': 'bettercap -version', 'dest': '/usr/local/bin/bettercap'},
     {'repo': 'jayofelony/pwngrid', 'name': 'pwngrid', 'service': 'pwngrid-peer',
      'version_cmd': 'pwngrid -version', 'dest': '/usr/local/bin/pwngrid'},
@@ -557,7 +558,7 @@ def restart_pwnagotchi():
 # ----------------------------------------------------------------- plugin ---
 
 class AutoUpdate(plugins.Plugin):
-    __author__ = 'evilsocket@gmail.com, NixPokeFun'
+    __author__ = 'evilsocket@gmail.com, 3b1rd'
     __version__ = '2.1.0'
     __name__ = 'auto-update'
     __license__ = 'GPL3'
@@ -666,6 +667,16 @@ class AutoUpdate(plugins.Plugin):
 
                 logging.info("[update] done")
                 self.status.update()
+
+                if installed or pkg_installed or pkg_bins_installed:
+                    parts = []
+                    if installed:
+                        parts.append("%d service%s" % (installed, 's' if installed != 1 else ''))
+                    if pkg_installed:
+                        parts.append("pwnagotchi package")
+                    if pkg_bins_installed:
+                        parts.append("bin/pwnagotchi + bin/pwnygen")
+                    notify.send("Updated: %s" % ", ".join(parts), title="auto-update")
 
                 if (installed or pkg_installed or pkg_bins_installed) and self.options.get('reboot', False):
                     display.update(force=True, new_data={'status': 'Rebooting ...'})

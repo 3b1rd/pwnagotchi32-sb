@@ -126,7 +126,8 @@ NATIVE_TOOLS=(losetup parted e2fsck resize2fs mount umount chroot xz curl sha256
 missing_tools() {
   local t m=()
   for t in "${NATIVE_TOOLS[@]}"; do need_cmd "$t" || m+=("$t"); done
-  printf '%s ' ${m[@]+"${m[@]}"}
+  (( ${#m[@]} == 0 )) && return 0
+  printf '%s ' "${m[@]}"
 }
 
 choose_mode() {
@@ -156,7 +157,7 @@ check_env() {
   if [[ $MODE == native ]]; then
     miss="$(missing_tools)"
     if [[ -n $miss ]]; then
-      warn "Some optional tools might be missing or not in PATH. This may adversely affect the final image later."
+      warn "Missing or not in PATH: ${miss% }. This may adversely affect the final image later."
     fi
     if (( EUID != 0 )) && ! in_container; then
       die "Native mode needs root privileges (loop devices, mounts). Please use sudo or pass --docker."
