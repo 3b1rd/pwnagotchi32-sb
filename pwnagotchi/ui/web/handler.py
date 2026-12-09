@@ -41,8 +41,8 @@ class Handler:
         self._app.add_url_rule('/inbox', 'inbox', self.with_auth(self.inbox))
         self._app.add_url_rule('/inbox/profile', 'inbox_profile', self.with_auth(self.inbox_profile))
         self._app.add_url_rule('/inbox/peers', 'inbox_peers', self.with_auth(self.inbox_peers))
-        self._app.add_url_rule('/inbox/<id>', 'show_message', self.with_auth(self.show_message))
-        self._app.add_url_rule('/inbox/<id>/<mark>', 'mark_message', self.with_auth(self.mark_message))
+        self._app.add_url_rule('/inbox/<int:id>', 'show_message', self.with_auth(self.show_message))
+        self._app.add_url_rule('/inbox/<int:id>/<mark>', 'mark_message', self.with_auth(self.mark_message))
         self._app.add_url_rule('/inbox/new', 'new_message', self.with_auth(self.new_message))
         self._app.add_url_rule('/inbox/send', 'send_message', self.with_auth(self.send_message), methods=['POST'])
 
@@ -90,12 +90,12 @@ class Handler:
         error = None
 
         try:
-            if not grid.is_connected():
+            if not grid.is_connected_cached(block_if_unknown=True):
                 raise Exception('not connected')
 
             inbox = grid.inbox(page, with_pager=True)
         except Exception as e:
-            logging.exception('error while reading pwnmail inbox')
+            logging.error('error while reading pwnmail inbox: %s', e)
             error = str(e)
 
         return render_template('inbox.html',
@@ -111,7 +111,7 @@ class Handler:
         try:
             data = grid.get_advertisement_data()
         except Exception as e:
-            logging.exception('error while reading pwngrid data')
+            logging.error('error while reading pwngrid data: %s', e)
             error = str(e)
 
         return render_template('profile.html',
@@ -127,7 +127,7 @@ class Handler:
         try:
             peers = grid.memory()
         except Exception as e:
-            logging.exception('error while reading pwngrid peers')
+            logging.error('error while reading pwngrid peers: %s', e)
             error = str(e)
 
         return render_template('peers.html',
@@ -140,14 +140,14 @@ class Handler:
         error = None
 
         try:
-            if not grid.is_connected():
+            if not grid.is_connected_cached(block_if_unknown=True):
                 raise Exception('not connected')
 
             message = grid.inbox_message(id)
-            if message['data']:
-                message['data'] = base64.b64decode(message['data']).decode("utf-8")
+            if message.get('data'):
+                message['data'] = base64.b64decode(message['data']).decode("utf-8", "replace")
         except Exception as e:
-            logging.exception('error while reading pwnmail message %d' % int(id))
+            logging.exception('error while reading pwnmail message %d' % id)
             error = str(e)
 
         return render_template('message.html',
@@ -165,7 +165,7 @@ class Handler:
         error = None
 
         try:
-            if not grid.is_connected():
+            if not grid.is_connected_cached(block_if_unknown=True):
                 raise Exception('not connected')
 
             grid.send_message(to, message)
@@ -175,11 +175,14 @@ class Handler:
         return jsonify({"error": error})
 
     def mark_message(self, id, mark):
-        if not grid.is_connected():
-            abort(200)
+        if not grid.is_connected_cached(block_if_unknown=True):
+            return redirect("/inbox")
 
-        logging.info("marking message %d as %s" % (int(id), mark))
-        grid.mark_message(id, mark)
+        try:
+            logging.info("marking message %d as %s" % (id, mark))
+            grid.mark_message(id, mark)
+        except ValueError:
+            abort(400)
         return redirect("/inbox")
 
     def plugins(self, name, subpath):

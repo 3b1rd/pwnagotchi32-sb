@@ -1,3 +1,4 @@
+import re
 import time
 import logging
 import datetime
@@ -6,15 +7,19 @@ import pwnagotchi.ui.faces as faces
 
 
 def parse_rfc3339(dt):
-    if dt == "0001-01-01T00:00:00Z":
+    """Tolerant RFC3339 parser: fractional seconds, 'Z' or +hh:mm offsets and
+    null/empty values (pwngrid sends all of them) never raise."""
+    if not dt or dt.startswith("0001-01-01"):
         return datetime.datetime.now()
-    return datetime.datetime.strptime(dt.split('.')[0], "%Y-%m-%dT%H:%M:%S")
+    core = re.split(r'[.Zz+]|(?<=\d)-(?=\d\d:\d\d$)', dt)[0]
+    return datetime.datetime.strptime(core, "%Y-%m-%dT%H:%M:%S")
 
 
 class Peer(object):
     def __init__(self, obj):
         now = time.time()
         just_met = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+        obj = obj or {}
 
         try:
             self.first_met = parse_rfc3339(obj.get('met_at', just_met))
@@ -23,16 +28,14 @@ class Peer(object):
         except Exception as e:
             logging.warning("error while parsing peer timestamps: %s" % e)
             logging.debug(e, exc_info=True)
-            self.first_met = just_met
-            self.first_seen = just_met
-            self.prev_seen = just_met
+            self.first_met = self.first_seen = self.prev_seen = datetime.datetime.now()
 
         self.last_seen = now  # should be seen_at
         self.encounters = obj.get('encounters', 0)
         self.session_id = obj.get('session_id', '')
         self.last_channel = obj.get('channel', 1)
         self.rssi = obj.get('rssi', 0)
-        self.adv = obj.get('advertisement', {})
+        self.adv = obj.get('advertisement') or {}
 
     def update(self, new):
         if self.name() != new.name():

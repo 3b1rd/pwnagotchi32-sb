@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""pwnygen - interactive /etc/pwnagotchi/config.toml generator."""
+"""pwnygen - interactive config generator and active Wi-Fi interface setup.
+
+Author: 3b1rd
+"""
 
 import getpass
 import json
@@ -27,7 +30,7 @@ BANNER = (
     f"{C_CYAN}{C_BOLD}\n"
     f"  (◕‿‿◕)  PWNYGEN\n"
     f"  ---------------------------------\n"
-    f"  Interactive config.toml generator\n"
+    f"  Config generator / Wi-Fi interface\n"
     f"{C_RESET}"
 )
 
@@ -36,6 +39,25 @@ PACKAGES_DIR = "/usr/local/share/pwnagotchi/packages"
 
 # Path written on success.
 CONFIG_PATH = "/etc/pwnagotchi/config.toml"
+
+# Active interface (option 2). iface.env is read by pwnlib, pwngrid-peer.service
+# and the watchdog; the conf.d drop-in carries the same choice to pwnagotchi.
+IFACE_ENV_PATH = "/etc/pwnagotchi/iface.env"
+IFACE_DROPIN = "/etc/pwnagotchi/conf.d/iface.toml"
+SYS_NET = "/sys/class/net"
+
+# Battery boards handled by the battery-center plugin: key -> label
+UPS_CHOICES = (
+    ("pisugar", "PiSugar 2 / 2 Plus / 3"),
+    ("ups_lite", "UPS Lite v1.3"),
+    ("ups_hat_c", "Waveshare UPS HAT (C)"),
+)
+
+# Used only when `iw` cannot tell us what the adapter supports.
+FALLBACK_CHANNELS = {
+    "2.4": list(range(1, 14)),
+    "5": [36, 40, 44, 48, 149, 153, 157, 161, 165],
+}
 
 # Display types understood by pwnagotchi/ui/hw/__init__.py (+ aliases in utils.py).
 DISPLAY_TYPES = (
@@ -89,6 +111,7 @@ token = ""
 reboot = false
 work_dir = "/opt/auto-update"
 update_pwnagotchi = true
+update_wheels = true
 pwnagotchi_repo = "3b1rd/pwnagotchi32-sb"
 pwnagotchi_branch = "main"
 
@@ -183,8 +206,9 @@ fields = "mem, cpu, temp, freq"
 enabled = {portrait_enabled}
 persist = true
 
-[main.plugins.pisugarx]
-enabled = {pisugarx_enabled}
+[main.plugins.battery-center]
+enabled = {battery_enabled}
+ups = {battery_ups}
 rotation = false
 default_display = "percentage"
 lowpower_shutdown = true
@@ -484,6 +508,387 @@ def install_pisugar_packages():
             subprocess.call(["apt-get", "install", "-f", "-y"])
 
 
+# --- Battery ---------------------------------------------------------------
+
+def ups_label(key):
+    for k, label in UPS_CHOICES:
+        if k == key:
+            return label
+    return f"{C_DIM}none{C_RESET}"
+
+
+def ask_ups():
+    """Which battery board? Returns a battery-center `ups` key, or '' for none."""
+    print("   0) none")
+    for i, (_, label) in enumerate(UPS_CHOICES, 1):
+        print(f"   {i}) {label}")
+    while True:
+        raw = prompt("Which battery / UPS board do you have?", "0")
+        if raw == "0":
+            return ""
+        if raw.isdigit() and 1 <= int(raw) <= len(UPS_CHOICES):
+            return UPS_CHOICES[int(raw) - 1][0]
+        for key, _ in UPS_CHOICES:
+            if raw.lower() == key:
+                return key
+        print(f"{C_YELLOW}⚠  Enter a number from 0 to {len(UPS_CHOICES)}.{C_RESET}")
+
+
+# --- Active Wi-Fi interface (option 2) ------------------------------------------
+
+def read_iface_env(path=None):
+    """Parse iface.env into a dict (empty when it does not exist)."""
+    conf = {}
+    try:
+        with open(path or IFACE_ENV_PATH) as fp:
+            for line in fp:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    key, _, val = line.partition("=")
+                    conf[key.strip()] = val.strip().split()[0] if val.strip() else ""
+    except OSError:
+        pass
+    return conf
+
+
+def _read(path):
+    try:
+        with open(path) as fp:
+            return fp.read().strip()
+    except OSError:
+        return ""
+
+
+def _run(cmd, timeout=10):
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return res.returncode, res.stdout
+    except (OSError, subprocess.SubprocessError):
+        return 1, ""
+
+
+_FREQ_RE = re.compile(r"\*\s+(\d+(?:\.\d+)?)\s+MHz\s+\[(\d+)\](.*)")
+
+
+def parse_phy_info(text):
+    """Extract monitor support and per-band channels from `iw phy <x> info`.
+
+    6 GHz is ignored on purpose: its channel numbers overlap with 2.4/5 GHz and
+    bettercap addresses channels by number only.
+    """
+    info = {"monitor": False, "channels": {"2.4": [], "5": []}}
+    in_modes = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("Supported interface modes"):
+            in_modes = True
+            continue
+        if in_modes:
+            if stripped.startswith("* "):
+                if stripped[2:].strip() == "monitor":
+                    info["monitor"] = True
+                continue
+            in_modes = False
+        m = _FREQ_RE.search(line)
+        if not m:
+            continue
+        freq, chan, rest = float(m.group(1)), int(m.group(2)), m.group(3)
+        if "disabled" in rest:
+            continue
+        band = "2.4" if freq < 3000 else ("5" if 4900 <= freq < 5925 else None)
+        if band is None:
+            continue
+        info["channels"][band].append({
+            "chan": chan,
+            "no_ir": "no IR" in rest,              # cannot transmit (deauth/assoc) there
+            "dfs": "radar detection" in rest,
+        })
+    return info
+
+
+def phy_info(phy):
+    rc, out = _run(["iw", "phy", phy, "info"])
+    return parse_phy_info(out) if rc == 0 and out else None
+
+
+def detect_wifi_interfaces(sys_net=None):
+    """List wifi adapters found in sysfs (internal chip and USB dongles)."""
+    sys_net = sys_net or SYS_NET
+    env = read_iface_env()
+    found = []
+    try:
+        names = sorted(os.listdir(sys_net))
+    except OSError:
+        return found
+    for name in names:
+        d = os.path.join(sys_net, name)
+        if not os.path.exists(os.path.join(d, "phy80211")):
+            continue
+        shown = name
+        if _read(os.path.join(d, "type")) == "803":      # a monitor vif
+            # still show the adapter we put in monitor mode ourselves
+            if env.get("PWN_IFACE_KIND") == "usb" and name == env.get("PWN_MON_IFACE"):
+                shown = env.get("PWN_BASE_IFACE", name)
+            else:
+                continue
+        try:
+            driver = os.path.basename(os.path.realpath(os.path.join(d, "device", "driver")))
+            dev = os.path.realpath(os.path.join(d, "device"))
+        except OSError:
+            driver, dev = "?", ""
+        phy = _read(os.path.join(d, "phy80211", "name"))
+        found.append({
+            "name": shown,
+            "driver": driver or "?",
+            "kind": "usb" if "/usb" in dev else "internal",
+            "mac": _read(os.path.join(d, "address")),
+            "phy": phy,
+            "info": phy_info(phy) if phy else None,
+        })
+    return found
+
+
+def bands_of(adapter):
+    info = adapter.get("info")
+    if not info:
+        return []
+    return [b for b in ("2.4", "5") if info["channels"][b]]
+
+
+def channel_plan(adapter, band, include_dfs):
+    """Channels worth hopping on. Empty list = let bettercap hop everything."""
+    info = adapter.get("info")
+    wanted = ("2.4", "5") if band == "both" else (band,)
+    if info is None:
+        plan = [c for b in wanted for c in FALLBACK_CHANNELS[b]]
+    else:
+        plan = []
+        for b in wanted:
+            for c in info["channels"][b]:
+                if c["no_ir"] or (c["dfs"] and not include_dfs):
+                    continue
+                plan.append(c["chan"])
+    plan = sorted(set(plan))
+    # a 2.4-only radio set to 2.4 needs no restriction: keep the stock behaviour
+    if band == "2.4" and "5" not in bands_of(adapter):
+        return []
+    return plan
+
+
+def describe(adapter):
+    bands = bands_of(adapter)
+    band_txt = {"2.4": "2.4 GHz", "5": "5 GHz"}
+    txt = " + ".join(band_txt[b] for b in bands) if bands else "bands unknown"
+    info = adapter.get("info")
+    mon = "?" if info is None else ("yes" if info["monitor"] else f"{C_RED}no{C_RESET}")
+    kind = "USB" if adapter["kind"] == "usb" else "internal"
+    return f"{adapter['name']:<8} {adapter['driver']:<14} {kind:<9} {txt:<16} monitor: {mon}"
+
+
+def render_iface_env(conf):
+    lines = [
+        "# Written by pwnygen (option 2: active interface).",
+        "# Read by pwnlib (monstart/bettercap), pwngrid-peer.service and the watchdog.",
+        "# Delete this file and conf.d/iface.toml to return to the internal wlan0mon.",
+    ]
+    for key in ("PWN_IFACE_KIND", "PWN_BASE_IFACE", "PWN_MON_IFACE", "PWN_USB_MAC", "PWN_REG_DOMAIN", "PWN_BAND"):
+        if conf.get(key):
+            lines.append(f"{key}={conf[key]}")
+    return "\n".join(lines) + "\n"
+
+
+def render_iface_dropin(mon, channels):
+    chans = ", ".join(str(c) for c in channels)
+    return (
+        "# Written by pwnygen (option 2: active interface). Overrides config.toml.\n"
+        "# Delete this file and /etc/pwnagotchi/iface.env to return to the defaults.\n"
+        "[main]\n"
+        f"iface = {toml_string(mon)}\n\n"
+        "[main.plugins.watchdog]\n"
+        f"interface = {toml_string(mon)}\n"
+        f"monitor_interface = {toml_string(mon)}\n\n"
+        "[personality]\n"
+        f"channels = [{chans}]\n"
+    )
+
+
+def _atomic_write(path, content):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fp:
+        fp.write(content)
+        fp.flush()
+        os.fsync(fp.fileno())
+    os.replace(tmp, path)
+
+
+def pick_adapter(adapters):
+    print(f"\n{C_BOLD}Wi-Fi adapters found:{C_RESET}")
+    for i, a in enumerate(adapters, 1):
+        print(f"   {i}) {describe(a)}  {C_DIM}{a['mac']}{C_RESET}")
+    print("   m) type an interface name manually")
+    while True:
+        raw = prompt("Which adapter should pwnagotchi use?", "1" if adapters else "m").strip().lower()
+        if raw.isdigit() and 1 <= int(raw) <= len(adapters):
+            return adapters[int(raw) - 1]
+        if raw == "m":
+            name = ask_match("Interface name (the managed one, e.g. wlan1)?", "wlan1",
+                             r"[A-Za-z0-9_.\-]{1,11}",
+                             "1-11 characters (letters, digits, '.', '_', '-'); 'mon' is appended.")
+            usb = ask_bool("Is it a USB adapter (y/n)?", "y")
+            return {"name": name, "driver": "?", "kind": "usb" if usb else "internal",
+                    "mac": "", "phy": "", "info": None}
+        print(f"{C_YELLOW}⚠  Enter a number from the list, or m.{C_RESET}")
+
+
+def ask_band(adapter):
+    bands = bands_of(adapter)
+    if not bands:
+        print(f"{C_DIM}   Supported bands unknown - you choose.{C_RESET}")
+        bands = ["2.4", "5"]
+    options = []
+    if "2.4" in bands:
+        options.append(("2.4", "2.4 GHz only"))
+    if "5" in bands:
+        options.append(("5", "5 GHz only"))
+    if len(bands) == 2:
+        options.append(("both", "2.4 + 5 GHz"))
+    if len(options) == 1:
+        return options[0][0]
+    print(f"\n{C_BOLD}Band:{C_RESET}")
+    for i, (_, label) in enumerate(options, 1):
+        print(f"   {i}) {label}")
+    while True:
+        raw = prompt("Which band(s) to hunt on?", "1")
+        if raw.isdigit() and 1 <= int(raw) <= len(options):
+            return options[int(raw) - 1][0]
+        print(f"{C_YELLOW}⚠  Enter a number from the list.{C_RESET}")
+
+
+def current_reg_domain():
+    rc, out = _run(["iw", "reg", "get"])
+    m = re.search(r"country ([A-Z]{2})", out) if rc == 0 else None
+    return m.group(1) if m and m.group(1) != "00" else ""
+
+
+def wizard_iface():
+    """Option 2: choose the active interface; returns True when something was written."""
+    section("Active interface")
+    old = read_iface_env()
+    adapters = detect_wifi_interfaces()
+    if not adapters:
+        print(f"{C_YELLOW}⚠  No Wi-Fi adapter detected (plug the dongle in and re-run, or type a name).{C_RESET}")
+    adapter = pick_adapter(adapters)
+
+    info = adapter.get("info")
+    if info is not None and not info["monitor"]:
+        print(f"{C_RED}✖  {adapter['name']} does not report monitor mode support.{C_RESET}")
+        if not ask_bool("Use it anyway (y/n)?", "n"):
+            return False
+    if adapter["driver"].startswith(("rtl88", "88", "8812", "8821", "8814")):
+        print(f"{C_YELLOW}⚠  {adapter['driver']} is usually an out-of-tree driver; make sure it is "
+              f"installed and supports monitor mode (check dmesg if it does not start).{C_RESET}")
+
+    band = ask_band(adapter)
+    reg = ""
+    include_dfs = False
+    if band in ("5", "both"):
+        print(f"\n{C_DIM}   5 GHz needs the regulatory domain of your country, otherwise most channels stay disabled.{C_RESET}")
+        reg = ask_match("Country code (2 letters, empty to skip)?",
+                        old.get("PWN_REG_DOMAIN") or current_reg_domain(), r"([A-Za-z]{2})?",
+                        "Use a 2-letter ISO country code such as DE, US, PL - or leave empty.").upper()
+        if reg:
+            _run(["iw", "reg", "set", reg])
+            time.sleep(1)
+            if adapter.get("phy"):
+                adapter["info"] = phy_info(adapter["phy"])
+        include_dfs = ask_bool("Also hop on DFS channels (52-144)? Most dongles cannot transmit there (y/n)", "n")
+
+    name = adapter["name"]
+    mon = name + "mon"
+    if len(mon) > 15:
+        print(f"{C_RED}✖  '{mon}' is longer than 15 characters.{C_RESET}")
+        return False
+    channels = channel_plan(adapter, band, include_dfs)
+
+    conf = {
+        "PWN_IFACE_KIND": adapter["kind"],
+        "PWN_BASE_IFACE": name,
+        "PWN_MON_IFACE": mon,
+        "PWN_USB_MAC": adapter["mac"] if adapter["kind"] == "usb" else "",
+        "PWN_REG_DOMAIN": reg,
+        "PWN_BAND": {"2.4": "2.4", "5": "5", "both": "dual"}[band],
+    }
+    dropin = render_iface_dropin(mon, channels)
+    ok, error = validate_config(dropin)
+    if not ok:
+        print(f"{C_RED}✖  Generated drop-in is not valid TOML: {error}{C_RESET}")
+        return False
+
+    section("Summary")
+    print(f"  adapter: {name} ({adapter['kind']}, {adapter['driver']})   monitor interface: {mon}")
+    print(f"  band: {conf['PWN_BAND']}   regulatory domain: {reg or '-'}   "
+          f"channels: {channels if channels else 'all the adapter supports'}")
+    if not ask_bool(f"Write {IFACE_ENV_PATH} and {IFACE_DROPIN} (y/n)?", "y"):
+        print(f"\n{C_MAGENTA}Aborted. No changes were made.{C_RESET}")
+        return False
+
+    apply_now = ask_bool("Switch right now - restart bettercap, pwngrid-peer and pwnagotchi (y/n)?", "y")
+    if apply_now:
+        stop_stack(old)
+    try:
+        _atomic_write(IFACE_ENV_PATH, render_iface_env(conf))
+        _atomic_write(IFACE_DROPIN, dropin)
+    except PermissionError:
+        print(f"\n{C_RED}{C_BOLD}✖  Permission denied.{C_RESET} Run with sudo.")
+        return False
+    except OSError as exc:
+        print(f"\n{C_RED}{C_BOLD}✖  Error writing file:{C_RESET} {exc}")
+        return False
+    print(f"\n{C_GREEN}{C_BOLD}✔  Active interface saved.{C_RESET}")
+    check_system_files()
+    if apply_now:
+        start_stack()
+    else:
+        print(f"{C_DIM}   Apply later with: sudo systemctl restart bettercap pwngrid-peer pwnagotchi{C_RESET}")
+    return True
+
+
+def _systemctl(*args):
+    return subprocess.call(["systemctl", *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def stop_stack(old_env):
+    """Stop the services and release the old monitor interface (old settings still in place)."""
+    print(f"{C_CYAN}➔ Stopping pwnagotchi, pwngrid-peer and bettercap ...{C_RESET}")
+    _systemctl("stop", "pwnagotchi", "pwngrid-peer", "bettercap")
+    mon = old_env.get("PWN_MON_IFACE", "wlan0mon")
+    if os.path.exists(os.path.join(SYS_NET, mon)) and os.path.exists("/usr/bin/monstop"):
+        subprocess.call(["/usr/bin/monstop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def start_stack():
+    print(f"{C_CYAN}➔ Starting bettercap, pwngrid-peer and pwnagotchi ...{C_RESET}")
+    _systemctl("start", "bettercap")
+    time.sleep(3)
+    _systemctl("start", "pwngrid-peer")
+    _systemctl("start", "pwnagotchi")
+    print(f"{C_DIM}   Check: journalctl -u bettercap -n 20{C_RESET}")
+
+
+def check_system_files():
+    """The interface switch needs the 32.236 versions of pwnlib / pwngrid-peer.service."""
+    try:
+        with open("/usr/bin/pwnlib") as fp:
+            if "PWN_MON_IFACE" in fp.read():
+                return
+    except OSError:
+        return
+    print(f"{C_YELLOW}⚠  /usr/bin/pwnlib is from an older image: it ignores iface.env.{C_RESET}\n"
+          f"   Install the 32.236 system files (builder/data: pwnlib, bettercap-launcher,\n"
+          f"   pwngrid-peer.service) - e.g. run 'sudo python3 setup.py install' from the repo.")
+
+
 # --- Wizard ----------------------------------------------------------------
 
 def section(title):
@@ -499,10 +904,8 @@ def collect_answers():
         "Pet's name?", "pwnagotchi", r"[A-Za-z0-9_\-]{1,32}",
         "Use 1-32 letters, digits, '_' or '-'.",
     )
-    answers["iface"] = ask_match(
-        "Wi-Fi monitor interface?", "wlan0mon", r"[A-Za-z0-9_.\-]{1,15}",
-        "Interface names are 1-15 characters (letters, digits, '.', '_', '-').",
-    )
+    # The interface is chosen in option 2 and kept in iface.env; keep config.toml in step.
+    answers["iface"] = read_iface_env().get("PWN_MON_IFACE", "wlan0mon")
     answers["auto_update"] = ask_bool("Enable automatic updates (y/n)?", "y")
 
     # Kept as-is on purpose: legacy default unchanged.
@@ -609,10 +1012,8 @@ def collect_answers():
             answers["daily_digest_hour"] = ask_int("Digest hour (0-23)?", 9, 0, 23)
 
     section("Battery")
-    pisugar_enabled = ask_bool("Do you have a PiSugar battery board (y/n)?", "n")
-    answers["pisugar_enabled"] = pisugar_enabled
-
-    if pisugar_enabled:
+    answers["battery_ups"] = ask_ups()
+    if answers["battery_ups"]:
         dt_enabled = ask_bool("Enable datetime on screen (y/n)?", "n")
         if dt_enabled:
             answers["datetime_format"] = ask_match(
@@ -668,7 +1069,8 @@ def render_config(answers):
         gps_device=toml_string(answers["gps_device"]),
         memtemp_enabled=parse_bool(answers["memtemp"]),
         portrait_enabled=parse_bool(answers["portrait"]),
-        pisugarx_enabled="true" if answers["pisugar_enabled"] else "false",
+        battery_enabled="true" if answers["battery_ups"] else "false",
+        battery_ups=toml_string(answers["battery_ups"] or "pisugar"),
         datetime_enabled="true" if answers["datetime_enabled"] else "false",
         datetime_format=toml_string(answers["datetime_format"]),
     )
@@ -743,22 +1145,19 @@ def print_summary(answers):
         return f"{C_GREEN}on{C_RESET}" if value else f"{C_DIM}off{C_RESET}"
 
     section("Summary")
-    print(f"  name: {answers['name']}   iface: {answers['iface']}")
+    print(f"  name: {answers['name']}   iface: {answers['iface']} {C_DIM}(change with option 2){C_RESET}")
     print(f"  screen: {yn(answers['display_enabled'])} ({answers['display_type']})   "
           f"web UI port: {answers['web_port']}   web auth: {yn(answers['web_auth'])}")
     print(f"  AI: {yn(answers['ai_enabled'])}   grid: {yn(answers['grid_enabled'])}   "
           f"watchdog: {yn(answers['watchdog_enabled'])}   auto-update: {yn(answers['auto_update'])}")
     print(f"  wpa-sec: {yn(answers['wpa_sec'])}   gps: {yn(answers['gps'])}   "
-          f"bt-pan: {yn(answers['bt_pan'])}   PiSugar: {yn(answers['pisugar_enabled'])}")
+          f"bt-pan: {yn(answers['bt_pan'])}   battery: {ups_label(answers['battery_ups'])}")
     print(f"  notifications: {yn(answers['notify'])}   handshake alerts: {yn(answers['handshake_alerts'])}   "
           f"daily digest: {yn(answers['daily_digest'])}")
 
 
-def main():
-    require_root()
-    os.system("clear" if os.name == "posix" else "cls")
-    print(BANNER)
-
+def config_wizard():
+    """Option 1: the full config.toml questionnaire."""
     try:
         answers = collect_answers()
 
@@ -788,12 +1187,65 @@ def main():
 
     print(f"{C_DIM}   Restart to apply: sudo systemctl restart pwnagotchi{C_RESET}")
 
-    if answers["pisugar_enabled"]:
+    if answers["battery_ups"] == "pisugar":
         if pisugar_present():
             print(f"\n{C_GREEN}✔  PiSugar already installed — skipping .deb install.{C_RESET}")
         else:
             print(f"\n{C_CYAN}➔ Installing PiSugar packages from local image...{C_RESET}")
             install_pisugar_packages()
+
+
+MENU = (
+    ("1", "config", "Create / rewrite config.toml"),
+    ("2", "iface", "Active interface: internal chip or USB adapter (2.4 / 5 GHz)"),
+)
+
+
+def choose_action(argv):
+    """From the command line (`pwnygen 2`, `pwnygen iface`) or the menu."""
+    if argv:
+        for num, name, _ in MENU:
+            if argv[0] in (num, name):
+                return name
+        print(f"Usage: pwnygen [1|config|2|iface]")
+        sys.exit(2)
+    print(f"{C_BOLD}What do you want to do?{C_RESET}")
+    for num, _, label in MENU:
+        print(f"   {num}) {label}")
+    print("   0) Exit")
+    while True:
+        raw = prompt("Choose", "1")
+        if raw == "0":
+            return None
+        for num, name, _ in MENU:
+            if raw in (num, name):
+                return name
+        print(f"{C_YELLOW}⚠  Enter 1, 2 or 0.{C_RESET}")
+
+
+def main():
+    require_root()
+    os.system("clear" if os.name == "posix" else "cls")
+    print(BANNER)
+
+    try:
+        action = choose_action(sys.argv[1:])
+    except (KeyboardInterrupt, EOFError):
+        print(f"\n{C_MAGENTA}Aborted.{C_RESET}")
+        sys.exit(130)
+
+    if action == "config":
+        config_wizard()
+        try:
+            if ask_bool("Configure the active interface now - USB adapter, 5 GHz (y/n)?", "n"):
+                wizard_iface()
+        except (KeyboardInterrupt, EOFError):
+            print(f"\n{C_MAGENTA}Aborted.{C_RESET}")
+    elif action == "iface":
+        try:
+            wizard_iface()
+        except (KeyboardInterrupt, EOFError):
+            print(f"\n{C_MAGENTA}Aborted.{C_RESET}")
 
 
 if __name__ == "__main__":

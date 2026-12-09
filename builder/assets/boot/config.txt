@@ -23,7 +23,7 @@ disable_overscan=1
 arm_boost=1
 
 [all]
-dtoverlay=dwc2
+dtoverlay=dwc2,dr_mode=peripheral
 dtparam=i2c1=on
 dtparam=i2c_arm=on
 dtparam=spi=on

@@ -25,6 +25,8 @@ PKG_DEFAULT_REPO = '3b1rd/pwnagotchi32-sb'
 PKG_DEFAULT_BRANCH = 'main'
 PKG_STATE_FILE = '/root/.auto-update-pkg'
 PKG_BIN_STATE_FILE = '/root/.auto-update-pkg-bin'
+PKG_WHEELS_STATE_FILE = '/root/.auto-update-pkg-wheels'
+PIP_TIMEOUT = 1800   # seconds per package (torch wheels are large, the Pi Zero is slow)
 PKG_BIN_DIR = '/usr/local/bin'
 PKG_BINARIES = ('pwnagotchi', 'pwnygen')
 PKG_SERVICE = 'pwnagotchi'
@@ -250,8 +252,15 @@ def maintenance_mode(agent):
     except Exception as e:
         logging.warning("[update] couldn't pause AI: %s" % e)
 
+    try:
+        import pwnagotchi.grid as grid_mod
+    except Exception:
+        grid_mod = None
+
     if bc is not None:
         bc.EXPECTED_DOWNTIME = True
+    if grid_mod is not None:
+        grid_mod.EXPECTED_DOWNTIME = True   # keep grid from restarting pwngrid-peer mid-swap
     try:
         yield
     finally:
@@ -259,6 +268,8 @@ def maintenance_mode(agent):
         time.sleep(5)
         if bc is not None:
             bc.EXPECTED_DOWNTIME = False
+        if grid_mod is not None:
+            grid_mod.EXPECTED_DOWNTIME = False
         if paused_by_us:
             try:
                 agent.resume_ai()
@@ -335,8 +346,8 @@ def resolve_package_dir(option):
     return path
 
 
-def check_package(session, repo, branch):
-    """Checks package and bundled binary revisions independently."""
+def check_package(session, repo, branch, want_wheels=True):
+    """Checks package, bundled binary and Python wheel revisions independently."""
     resp = session.get("https://api.github.com/repos/%s/commits/%s" % (repo, branch),
                        timeout=HTTP_TIMEOUT)
     if resp.status_code != 200:
@@ -345,9 +356,11 @@ def check_package(session, repo, branch):
     sha = data['sha']
     installed = read_state(PKG_STATE_FILE)
     binaries_installed = read_state(PKG_BIN_STATE_FILE)
+    wheels_installed = read_state(PKG_WHEELS_STATE_FILE)
     update_package = installed != sha
     update_binaries = binaries_installed != sha
-    if not update_package and not update_binaries:
+    update_wheels = bool(want_wheels) and wheels_installed != sha
+    if not update_package and not update_binaries and not update_wheels:
         return None
     return {
         'repo': repo, 'branch': branch, 'sha': sha, 'label': sha[:7],
@@ -355,6 +368,7 @@ def check_package(session, repo, branch):
         'binaries_installed': binaries_installed[:7] if binaries_installed else None,
         'update_package': update_package,
         'update_binaries': update_binaries,
+        'update_wheels': update_wheels,
         'message': data['commit']['message'].split('\n')[0],
         # Pin the archive to the exact commit that was checked, not to the moving branch.
         'url': "https://github.com/%s/archive/%s.zip" % (repo, sha),
@@ -384,6 +398,119 @@ def extract_package_dir(zip_path, dest):
             count += 1
     if count == 0 or not os.path.isfile(os.path.join(dest, '__init__.py')):
         raise RuntimeError("no valid pwnagotchi/ package found in the archive")
+
+
+def _packaging():
+    """packaging is a pip/setuptools dependency; fall back to pip's vendored copy."""
+    try:
+        from packaging.requirements import Requirement
+        from packaging.utils import canonicalize_name, parse_wheel_filename
+        from packaging.version import Version
+        return Requirement, canonicalize_name, parse_wheel_filename, Version
+    except ImportError:
+        from pip._vendor.packaging.requirements import Requirement
+        from pip._vendor.packaging.utils import canonicalize_name, parse_wheel_filename
+        from pip._vendor.packaging.version import Version
+        return Requirement, canonicalize_name, parse_wheel_filename, Version
+
+
+def installed_version(name):
+    """Installed version string of a distribution, or None."""
+    from importlib import metadata
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def read_requirements_from_zip(zip_path):
+    """Returns the text of the top-level requirements.txt of a GitHub source archive."""
+    with zipfile.ZipFile(zip_path) as z:
+        for member in z.infolist():
+            parts = member.filename.replace('\\', '/').split('/')
+            if len(parts) == 2 and parts[1] == 'requirements.txt' and not member.is_dir():
+                return z.read(member).decode('utf-8', 'ignore')
+    raise RuntimeError("requirements.txt not found in the source archive")
+
+
+def plan_wheels(text, get_version=installed_version):
+    """Parses requirements.txt and returns what has to be (re)installed as ready-made wheels:
+    a list of dicts {'name', 'req' (what pip gets), 'have', 'want', 'url'}.
+    A package is listed when it is missing or its installed version does not satisfy the
+    requirement. Lines whose environment marker does not match this machine are skipped (so the
+    armv6l-only torch wheels are ignored elsewhere). Direct-URL requirements are accepted only
+    when they point to a .whl over https: nothing is ever built from source."""
+    Requirement, canonicalize_name, parse_wheel_filename, Version = _packaging()
+    plan = []
+    for raw in text.splitlines():
+        line = re.sub(r'(^|\s)#.*$', '', raw).strip()
+        if not line or line.startswith('-'):
+            continue
+        try:
+            req = Requirement(line)
+        except Exception as e:
+            logging.warning("[update] wheels: skipping unparsable line %r: %s" % (raw.strip(), e))
+            continue
+        if req.marker is not None and not req.marker.evaluate():
+            continue
+        have = get_version(req.name)
+        try:
+            have_v = Version(have) if have else None
+        except Exception:
+            have_v = None
+
+        if req.url:
+            fname = req.url.split('?')[0].split('#')[0].rsplit('/', 1)[-1]
+            if not req.url.lower().startswith('https://') or not fname.endswith('.whl'):
+                logging.warning("[update] wheels: %s: only https .whl direct URLs are supported, skipping" % req.name)
+                continue
+            try:
+                w_name, w_ver, _, _ = parse_wheel_filename(fname)
+            except Exception as e:
+                logging.warning("[update] wheels: %s: bad wheel file name %s: %s" % (req.name, fname, e))
+                continue
+            if canonicalize_name(w_name) != canonicalize_name(req.name):
+                logging.warning("[update] wheels: %s does not match wheel %s, skipping" % (req.name, fname))
+                continue
+            if have_v is not None and have_v == w_ver:
+                continue
+            plan.append({'name': req.name, 'req': req.url, 'have': have, 'want': str(w_ver), 'url': req.url})
+        else:
+            if have_v is not None and req.specifier.contains(have_v, prereleases=True):
+                continue
+            plan.append({'name': req.name, 'req': str(req).split(';')[0].strip(),
+                         'have': have, 'want': str(req.specifier) or 'any', 'url': None})
+    return plan
+
+
+def install_wheels(display, plan, extra_index=None):
+    """Installs each planned package as a prebuilt wheel (pip --only-binary=:all:, never compiles).
+    Packages are installed one by one, so a single missing wheel does not block the others.
+    Returns (installed, failed) lists of package names."""
+    installed, failed = [], []
+    for item in plan:
+        name = item['name']
+        display.update(force=True, new_data={'status': 'Wheel %s %s ...' % (name, item['want'])})
+        logging.warning("[update] wheel %s: %s -> %s" % (name, item['have'] or 'missing', item['want']))
+        cmd = [sys.executable, '-m', 'pip', 'install', '--only-binary=:all:', '--no-cache-dir',
+               '--disable-pip-version-check', '--no-input']
+        if item['url']:
+            cmd.append('--no-deps')   # the exact wheel from requirements.txt, nothing around it
+        if extra_index:
+            cmd += ['--extra-index-url', extra_index]
+        cmd.append(item['req'])
+        try:
+            res = run(cmd, timeout=PIP_TIMEOUT)
+        except Exception as e:
+            logging.error("[update] wheel %s: %s" % (name, e))
+            failed.append(name)
+            continue
+        if res.returncode != 0:
+            logging.error("[update] wheel %s failed: %s" % (name, res.stdout.strip()[-400:]))
+            failed.append(name)
+        else:
+            installed.append(name)
+    return installed, failed
 
 
 def validate_executable(path, name):
@@ -495,8 +622,10 @@ def swap_package(new_dir, live_dir):
         raise
 
 
-def install_package(display, info, work_root, live_dir=None, bin_dir=PKG_BIN_DIR):
-    """Installs requested repository components and records each successful revision."""
+def install_package(display, info, work_root, live_dir=None, bin_dir=PKG_BIN_DIR, wheel_index=None):
+    """Installs requested repository components and records each successful revision.
+    Order: Python wheels first (new code may need them), then the package, then the executables.
+    Returns (package_installed, binaries_installed, wheels_installed)."""
     label = info['label']
     path = os.path.join(work_root, 'pwnagotchi-source')
     shutil.rmtree(path, ignore_errors=True)
@@ -504,11 +633,30 @@ def install_package(display, info, work_root, live_dir=None, bin_dir=PKG_BIN_DIR
 
     package_installed = False
     binaries_installed = False
+    wheels_installed = False
     try:
         zip_path = os.path.join(path, 'source.zip')
         display.update(force=True, new_data={'status': 'Downloading pwnagotchi %s ...' % label})
         logging.info("[update] downloading %s" % info['url'])
         download(info['url'], zip_path)
+
+        if info.get('update_wheels'):
+            try:
+                display.update(force=True, new_data={'status': 'Checking wheels %s ...' % label})
+                plan = plan_wheels(read_requirements_from_zip(zip_path))
+                if not plan:
+                    logging.info("[update] all requirements already satisfied")
+                    write_state(PKG_WHEELS_STATE_FILE, info['sha'])
+                else:
+                    done, failed = install_wheels(display, plan, wheel_index)
+                    wheels_installed = bool(done)
+                    if failed:
+                        # state is not written: the failed packages are retried on the next check
+                        logging.error("[update] wheels not installed: %s" % ', '.join(failed))
+                    else:
+                        write_state(PKG_WHEELS_STATE_FILE, info['sha'])
+            except Exception as e:
+                logging.error("[update] wheel update failed: %s" % e)
 
         if info.get('update_package'):
             try:
@@ -547,7 +695,7 @@ def install_package(display, info, work_root, live_dir=None, bin_dir=PKG_BIN_DIR
     finally:
         shutil.rmtree(path, ignore_errors=True)
 
-    return package_installed, binaries_installed
+    return package_installed, binaries_installed, wheels_installed
 
 
 def restart_pwnagotchi():
@@ -559,10 +707,10 @@ def restart_pwnagotchi():
 
 class AutoUpdate(plugins.Plugin):
     __author__ = 'evilsocket@gmail.com, 3b1rd'
-    __version__ = '2.1.0'
+    __version__ = '2.2.0'
     __name__ = 'auto-update'
     __license__ = 'GPL3'
-    __description__ = 'Updates bettercap/pwngrid and bundled pwnagotchi executables, plus the pwnagotchi package, with verification and rollback.'
+    __description__ = 'Updates bettercap/pwngrid, the pwnagotchi package, bundled executables and prebuilt Python wheels from requirements.txt, with verification and rollback.'
 
     def __init__(self):
         self.ready = False
@@ -621,13 +769,16 @@ class AutoUpdate(plugins.Plugin):
                         pkg_info = check_package(
                             session,
                             self.options.get('pwnagotchi_repo', PKG_DEFAULT_REPO),
-                            self.options.get('pwnagotchi_branch', PKG_DEFAULT_BRANCH))
+                            self.options.get('pwnagotchi_branch', PKG_DEFAULT_BRANCH),
+                            want_wheels=self.options.get('update_wheels', True))
                         if pkg_info:
                             components = []
                             if pkg_info['update_package']:
                                 components.append('package')
                             if pkg_info['update_binaries']:
                                 components.append('bin/pwnagotchi and bin/pwnygen')
+                            if pkg_info['update_wheels']:
+                                components.append('python wheels')
                             logging.warning("[update] pwnagotchi %s update to %s (%s)" % (
                                 ' + '.join(components), pkg_info['label'], pkg_info['message']))
                     except Exception as e:
@@ -636,9 +787,11 @@ class AutoUpdate(plugins.Plugin):
                 installed = 0
                 pkg_installed = False
                 pkg_bins_installed = False
+                pkg_wheels_installed = False
                 source_updates = 0
                 if pkg_info:
-                    source_updates = int(pkg_info['update_package']) + int(pkg_info['update_binaries'])
+                    source_updates = (int(pkg_info['update_package']) + int(pkg_info['update_binaries'])
+                                      + int(pkg_info['update_wheels']))
                 num_updates = len(to_install) + source_updates
                 if num_updates:
                     if do_install:
@@ -657,8 +810,9 @@ class AutoUpdate(plugins.Plugin):
                                 if pkg_info['update_package']:
                                     live_dir = resolve_package_dir(self.options.get('pwnagotchi_dir'))
                                 bin_dir = self.options.get('pwnagotchi_bin_dir', PKG_BIN_DIR)
-                                pkg_installed, pkg_bins_installed = install_package(
-                                    display, pkg_info, work_root, live_dir, bin_dir)
+                                pkg_installed, pkg_bins_installed, pkg_wheels_installed = install_package(
+                                    display, pkg_info, work_root, live_dir, bin_dir,
+                                    self.options.get('wheel_index'))
                             except Exception as e:
                                 logging.error("[update] failed to update pwnagotchi source: %s" % e)
                     else:
@@ -668,7 +822,7 @@ class AutoUpdate(plugins.Plugin):
                 logging.info("[update] done")
                 self.status.update()
 
-                if installed or pkg_installed or pkg_bins_installed:
+                if installed or pkg_installed or pkg_bins_installed or pkg_wheels_installed:
                     parts = []
                     if installed:
                         parts.append("%d service%s" % (installed, 's' if installed != 1 else ''))
@@ -676,13 +830,15 @@ class AutoUpdate(plugins.Plugin):
                         parts.append("pwnagotchi package")
                     if pkg_bins_installed:
                         parts.append("bin/pwnagotchi + bin/pwnygen")
+                    if pkg_wheels_installed:
+                        parts.append("python wheels")
                     notify.send("Updated: %s" % ", ".join(parts), title="auto-update")
 
-                if (installed or pkg_installed or pkg_bins_installed) and self.options.get('reboot', False):
+                if (installed or pkg_installed or pkg_bins_installed or pkg_wheels_installed) and self.options.get('reboot', False):
                     display.update(force=True, new_data={'status': 'Rebooting ...'})
                     pwnagotchi.reboot()
-                elif pkg_installed or pkg_bins_installed:
-                    # Updated package code or executables take effect after the service restarts.
+                elif pkg_installed or pkg_bins_installed or pkg_wheels_installed:
+                    # Updated package code, executables or libraries take effect after the service restarts.
                     display.update(force=True, new_data={'status': 'Restarting ...'})
                     restart_pwnagotchi()
                     return

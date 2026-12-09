@@ -12,19 +12,18 @@ from threading import Lock
 
 
 def parse_pcap(filename):
-    logging.info("[grid] parsing %s ..." % filename)
+    logging.debug("[grid] parsing %s ...", filename)
 
     net_id = os.path.basename(filename).replace('.pcap', '')
 
     if '_' in net_id:
-        # /root/handshakes/ESSID_BSSID.pcap
-        essid, bssid = net_id.split('_')
+        # /root/handshakes/ESSID_BSSID.pcap -- the ESSID itself may contain '_'
+        essid, bssid = net_id.rsplit('_', 1)
     else:
         # /root/handshakes/BSSID.pcap
         essid, bssid = '', net_id
 
-    mac_re = re.compile('[0-9a-fA-F]{12}')
-    if not mac_re.match(bssid):
+    if not re.fullmatch('[0-9a-fA-F]{12}', bssid):
         return '', ''
 
     it = iter(bssid)
@@ -36,9 +35,9 @@ def parse_pcap(filename):
     }
 
     try:
-        info = extract_from_pcap(filename, [WifiInfo.BSSID, WifiInfo.ESSID])
+        info.update(extract_from_pcap(filename, [WifiInfo.BSSID, WifiInfo.ESSID]))
     except Exception as e:
-        logging.error("[grid] %s" % e)
+        logging.debug("[grid] %s: %s (using the name of the file)", filename, e)
 
     return info[WifiInfo.ESSID], info[WifiInfo.BSSID]
 
@@ -46,7 +45,7 @@ def parse_pcap(filename):
 class Grid(plugins.Plugin):
     __author__ = 'evilsocket@gmail.com'
     __editor__ = '3b1rd'
-    __version__ = '1.1.0'
+    __version__ = '1.2.0'
     __license__ = 'GPL3'
     __description__ = 'Plugin to report unit status and detected networks to opwngrid.xyz'
 
@@ -81,10 +80,9 @@ class Grid(plugins.Plugin):
         self.report.update(data={'reported': reported})
 
     def check_inbox(self, agent):
-        logging.debug("[grid] checking mailbox ...")
         messages = grid.inbox()
         self.total_messages = len(messages)
-        self.unread_messages = len([m for m in messages if m['seen_at'] is None])
+        self.unread_messages = len([m for m in messages if m.get('seen_at') is None])
 
         if self.unread_messages:
             plugins.on('unread_inbox', self.unread_messages)
@@ -92,52 +90,40 @@ class Grid(plugins.Plugin):
             agent.view().on_unread_messages(self.unread_messages, self.total_messages)
 
     def check_handshakes(self, agent):
-        logging.debug("[grid] checking pcap's")
+        if not self.options.get('report', False):
+            return
+
         config = agent.config()
-
         pcap_files = glob.glob(os.path.join(config['bettercap']['handshakes'], "*.pcap"))
-        num_networks = len(pcap_files)
         reported = self.report.data_field_or('reported', default=[])
-        num_reported = len(reported)
-        num_new = num_networks - num_reported
+        known = set(reported)
+        # compare by name, not by count: deleted pcaps stay in the list and
+        # would otherwise hide genuinely new ones
+        pending = [f for f in pcap_files if os.path.basename(f)[:-5] not in known]
+        if not pending:
+            return
 
-        if num_new > 0:
-            if self.options['report']:
-                logging.info("[grid] %d new networks to report" % num_new)
-                logging.debug("[grid] self.options: %s" % self.options)
-                logging.debug("[grid]   exclude: %s" % config['main']['whitelist'])
+        logging.info("[grid] %d new networks to report", len(pending))
+        for pcap_file in pending:
+            net_id = os.path.basename(pcap_file)[:-5]
+            if self.is_excluded(net_id, agent):
+                self.set_reported(reported, net_id)
+                continue
 
-                for pcap_file in pcap_files:
-                    net_id = os.path.basename(pcap_file).replace('.pcap', '')
-                    if net_id not in reported:
-                        if self.is_excluded(net_id, agent):
-                            logging.debug("[grid] skipping %s due to exclusion filter" % pcap_file)
-                            self.set_reported(reported, net_id)
-                            continue
+            essid, bssid = parse_pcap(pcap_file)
+            if not bssid:
+                logging.warning("[grid] no bssid found in %s, skipping", pcap_file)
+                self.set_reported(reported, net_id)
+                continue
 
-                        essid, bssid = parse_pcap(pcap_file)
-                        if bssid:
-                            if self.is_excluded(essid, agent) or self.is_excluded(bssid, agent):
-                                logging.debug("[grid] not reporting %s due to exclusion filter" % pcap_file)
-                                self.set_reported(reported, net_id)
-                            else:
-                                if grid.report_ap(essid, bssid):
-                                    self.set_reported(reported, net_id)
-                                # NOTE: the historical time.sleep(1.5) here
-                                # was there to throttle submissions to
-                                # opwngrid.xyz when this ran synchronously
-                                # from the main loop -- every second and a
-                                # half counted as dead air between epochs.
-                                # Now that the whole call runs in a daemon
-                                # thread (see on_internet_available below),
-                                # it no longer blocks anything, and a
-                                # single pwnagotchi generating a handful of
-                                # pcaps per session is nowhere near enough
-                                # traffic to need client-side throttling.
-                        else:
-                            logging.warning("[grid] no bssid found?!")
+            if self.is_excluded(essid, agent) or self.is_excluded(bssid, agent):
+                self.set_reported(reported, net_id)
+            elif grid.report_ap(essid, bssid):
+                self.set_reported(reported, net_id)
             else:
-                logging.debug("[grid] reporting disabled")
+                # peer unreachable: stop here, the next cycle retries everything
+                logging.debug("[grid] report failed, will retry next cycle")
+                break
 
     def on_internet_available(self, agent):
         # Run the whole report cycle in a daemon thread and return
@@ -165,7 +151,9 @@ class Grid(plugins.Plugin):
 
         with self.lock:
             try:
-                grid.update_data(agent.last_session)
+                if not grid.update_data(agent.last_session):
+                    logging.debug("[grid] pwngrid-peer did not accept the status, skipping this cycle")
+                    return
             except Exception as e:
                 logging.error("[grid] error connecting to the pwngrid-peer service: %s" % e)
                 logging.debug(e, exc_info=True)

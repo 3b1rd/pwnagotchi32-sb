@@ -139,12 +139,46 @@ stage_firmware() {
   fi
 }
 
+# ---- boot / user helpers -------------------------------------------------------
+# cmdline.txt hardcodes root=PARTUUID=<disk-id>-02. Warn if the image has another disk id,
+# otherwise the kernel cannot find the root partition and the Pi does not boot.
+check_cmdline_partuuid() {
+  local want id
+  want="$(sed -nE 's/.*root=PARTUUID=([0-9a-fA-F]{8})-0*2([[:space:]].*)?$/\1/p' "$BUILDER_DIR/assets/boot/cmdline.txt" | head -n1)"
+  if dry "compare PARTUUID in cmdline.txt ($want) with the image disk id"; then return 0; fi
+  if [[ -z $want ]]; then warn "cmdline.txt: no root=PARTUUID=XXXXXXXX-02 found, not checked"; return 0; fi
+  if ! need_cmd sfdisk; then warn "sfdisk not found, PARTUUID in cmdline.txt not checked"; return 0; fi
+  id="$(sfdisk --disk-id "$IMG_PATH" 2>/dev/null | sed -E 's/^0x//' | tr 'A-F' 'a-f' || true)"
+  if [[ -z $id ]]; then warn "cannot read the disk id of $IMG_PATH, PARTUUID not checked"; return 0; fi
+  if [[ ${id,,} != "${want,,}" ]]; then
+    warn "cmdline.txt root=PARTUUID=${want}-02 but the image disk id is ${id}: the Pi will NOT boot."
+    warn "Fix assets/boot/cmdline.txt (use ${id}-02) or set the disk id:  sfdisk --disk-id <img> 0x${want}"
+  else
+    ok "cmdline.txt PARTUUID matches the image (${id}-02)"
+  fi
+}
+
+install_user_bashrc() {
+  local src="$BUILDER_DIR/assets/home/bashrc"
+  if (( ! CREATE_USER )); then info "CREATE_USER=0, skipping ~/.bashrc"; return 0; fi
+  if [[ ! -f $src ]]; then warn "assets/home/bashrc not found, skipping"; return 0; fi
+  local home="/home/$TARGET_USER"
+  if [[ -e $MNT_ROOT$home/.bashrc && ! -e $MNT_ROOT$home/.bashrc.orig ]]; then
+    run cp -a "$MNT_ROOT$home/.bashrc" "$MNT_ROOT$home/.bashrc.orig"
+  fi
+  run install -D -m 0644 "$src" "$MNT_ROOT$home/.bashrc"
+  # uid/gid exist only inside the image: chown there (the user is created in the 'system' stage)
+  chroot_exec bash -c 'chown "$0:$(id -gn "$0")" "/home/$0/.bashrc"' "$TARGET_USER" \
+    || warn "could not chown $home/.bashrc (was the 'system' stage run?)"
+  ok "installed $home/.bashrc"
+}
+
 # ---- files: builder/data tree + assets ---------------------------------------
 # Files in data/ that are only used by the builder (setup.py skips them too)
 DATA_EXCLUDES=(etc/dhcpcd.conf.txt)
 
 stage_files() {
-  step "Files: data tree, boot config, caplets"
+  step "Files: data tree, boot config, cmdline, bashrc, caplets"
   ensure_mounted
   local ex=() e
   for e in "${DATA_EXCLUDES[@]}"; do ex+=(--exclude "/$e"); done
@@ -159,6 +193,17 @@ stage_files() {
     run cp -a "$MNT_ROOT/boot/config.txt" "$MNT_ROOT/boot/config.txt.orig"
   fi
   run install -m 0755 "$BUILDER_DIR/assets/boot/config.txt" "$MNT_ROOT/boot/config.txt"
+
+  # /boot/cmdline.txt (keep the original once). One line; g_ether + dwc2 give USB gadget / RNDIS
+  # together with dtoverlay=dwc2,dr_mode=peripheral in config.txt.
+  if [[ -e $MNT_ROOT/boot/cmdline.txt && ! -e $MNT_ROOT/boot/cmdline.txt.orig ]]; then
+    run cp -a "$MNT_ROOT/boot/cmdline.txt" "$MNT_ROOT/boot/cmdline.txt.orig"
+  fi
+  run install -m 0644 "$BUILDER_DIR/assets/boot/cmdline.txt" "$MNT_ROOT/boot/cmdline.txt"
+  check_cmdline_partuuid
+
+  # ~TARGET_USER/.bashrc (non-root user, owner fixed inside the chroot)
+  install_user_bashrc
 
   # bettercap caplets used by bettercap-launcher
   run mkdir -p "$MNT_ROOT/usr/local/share/bettercap/caplets"
@@ -360,7 +405,7 @@ stage_verify() {
   ensure_mounted
   local missing=0 f
   for f in /usr/local/bin/pwnagotchi /usr/local/bin/pwnygen /usr/local/bin/bettercap \
-           /usr/local/bin/pwngrid /usr/local/lib/libpcap.so.1 /usr/bin/pwnlib /boot/config.txt /etc/systemd/system/pwnagotchi.service \
+           /usr/local/bin/pwngrid /usr/local/lib/libpcap.so.1 /usr/bin/pwnlib /boot/config.txt /boot/cmdline.txt /etc/systemd/system/pwnagotchi.service \
            /usr/local/share/bettercap/caplets/pwnagotchi-auto.cap; do
     if dry "check $f"; then continue; fi
     if [[ -e $MNT_ROOT$f ]]; then ok "$f"; else warn "missing: $f"; missing=$((missing + 1)); fi

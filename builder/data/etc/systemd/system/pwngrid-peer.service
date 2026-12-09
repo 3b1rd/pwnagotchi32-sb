@@ -2,13 +2,17 @@
 Description=pwngrid peer service.
 Documentation=https://pwnagotchi.ai
 Wants=network.target
-After=bettercap.service
+After=network.target bettercap.service
 
 [Service]
 Environment=LD_PRELOAD=/usr/local/lib/libpcap.so.1
 Environment=LD_LIBRARY_PATH=/usr/local/lib
+# monitor interface, overridden by /etc/pwnagotchi/iface.env (see `pwnygen`)
+Environment=PWN_MON_IFACE=wlan0mon
+EnvironmentFile=-/etc/pwnagotchi/iface.env
+ExecStartPre=/bin/mkdir -p /etc/pwnagotchi/log
 Type=simple
-ExecStart=/usr/local/bin/pwngrid -keys /etc/pwnagotchi -peers /root/peers -address 127.0.0.1:8666 -client-token /root/.api-enrollment.json -wait -log /etc/pwnagotchi/log/pwngrid-peer.log -iface wlan0mon
+ExecStart=/usr/local/bin/pwngrid -keys /etc/pwnagotchi -peers /root/peers -address 127.0.0.1:8666 -client-token /root/.api-enrollment.json -wait -log /etc/pwnagotchi/log/pwngrid-peer.log -iface ${PWN_MON_IFACE}
 Restart=always
 RestartSec=30
 

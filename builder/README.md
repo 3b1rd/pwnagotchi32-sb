@@ -84,3 +84,13 @@ builder/assets/bettercap/*.cap text eol=lf
 * The artifact cache is keyed by URL, so two releases with the same asset name no longer collide.
 * The apt stage aborts if `raspberrypi-kernel` changes (override: `ALLOW_KERNEL_CHANGE=1`).
 * Docker is detected with `docker info` (a WSL stub without Docker Desktop integration is not enough).
+
+## Boot and user files
+
+* `assets/boot/config.txt` - `[all]` has `dtoverlay=dwc2,dr_mode=peripheral` (USB gadget / RNDIS on the Pi Zero's data port).
+* `assets/boot/cmdline.txt` - installed to `/boot/cmdline.txt` (original kept as `cmdline.txt.orig`), one line, loads
+  `dwc2,g_ether`. It hardcodes `root=PARTUUID=bc203245-02`; the `files` stage compares it with the image's disk id
+  (`sfdisk --disk-id`) and warns on a mismatch, because the Pi will not boot with a wrong PARTUUID. There is no
+  `init_resize` in it, so the root partition is not expanded on first boot (the builder already grows the image).
+* `assets/home/bashrc` - installed as `~TARGET_USER/.bashrc` (owner fixed inside the chroot, original kept as
+  `.bashrc.orig`), contains the `pwnylog` / `pwnykill` / `pwnystatus` aliases. Skipped when `CREATE_USER=0`.

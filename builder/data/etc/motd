@@ -13,11 +13,12 @@ I'm managed by systemd. Here are some basic commands. (^◡◡^)
 ~ pwnykill (☓‿‿☓) - service restart in MANU mode
 ~ pwnyauto (⌐■_■) - return to AUTO mode
 
-If you have a PiSugar battery or want to simplify the config process:
+If you have a battery board, a USB Wi-Fi adapter or want to simplify the config:
 ~ pwnygen (☼‿‿☼) - interactive wizard, run it as root: sudo pwnygen
+  menu: 1) create config.toml  2) active Wi-Fi interface (USB adapter, 5 GHz)
   reads the current defaults from /etc/pwnagotchi/default.toml
   asks a few questions (name, iface, whitelist, AI, screen, web auth,
-  watchdog blind-epoch limit, PiSugar, ...) and only then writes
+  watchdog blind-epoch limit, battery board, ...) and only then writes
   prompts before overwriting config.toml, nothing is written without a "y"
   every question has a [default: ...] hint, so plain Enter accepts it
   if a PiSugar is selected and not yet installed, bundled .deb packages

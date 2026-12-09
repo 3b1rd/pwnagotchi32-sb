@@ -16,6 +16,8 @@ from pwnagotchi.ui.web.handler import Handler
 class Server:
     def __init__(self, agent, config):
         self._config = config['web']
+        # follow the e-ink/OLED setting: ui.invert = true  ->  dark web UI as well
+        self._dark = bool(config.get('invert', False))
         self._enabled = self._config['enabled']
         self._port = self._config['port']
         self._address = self._config['address']
@@ -26,6 +28,33 @@ class Server:
 
         if self._enabled:
             _thread.start_new_thread(self._http_serve, ())
+
+    def _setup_dark_theme(self, app):
+        dark = self._dark
+        app.jinja_env.globals['dark_theme'] = dark
+        if not dark:
+            return
+
+        link = '<link rel="stylesheet" type="text/css" href="/css/dark.css"><meta name="color-scheme" content="dark">'
+
+        @app.after_request
+        def _dark_for_plugin_pages(resp):
+            # Pages built by plugins (webgpsmap, session-stats, ...) do not extend
+            # base.html; give them the dark stylesheet too.
+            try:
+                if resp.status_code != 200 or resp.direct_passthrough or resp.mimetype != 'text/html':
+                    return resp
+                body = resp.get_data(as_text=True)
+                if '/css/dark.css' in body or '<html' not in body.lower():
+                    return resp
+                lower = body.lower()
+                idx = lower.find('</head>')
+                if idx < 0:
+                    return resp
+                resp.set_data(body[:idx] + link + body[idx:])
+            except Exception as e:
+                logging.debug('[web] dark theme injection skipped: %s', e)
+            return resp
 
     def _http_serve(self):
         if self._address is not None:
@@ -42,6 +71,7 @@ class Server:
                 CORS(app, resources={r"*": {"origins": self._origin}})
 
             CSRFProtect(app)
+            self._setup_dark_theme(app)
             Handler(self._config, self._agent, app)
 
             formatServerIpAddress = '[::]' if self._address == '::' else self._address

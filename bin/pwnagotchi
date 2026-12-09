@@ -16,30 +16,16 @@ from pwnagotchi import log
 from pwnagotchi import restart
 from pwnagotchi import fs
 
-# Cache for grid.is_connected() checks. is_connected() itself does N
-# sequential HTTP GETs with a timeout each (see _CONNECTIVITY_CHECK_URLS
-# in pwnagotchi/grid.py), and was being called in the main loop every
-# epoch -- on a device with no internet that's N * timeout seconds of
-# dead air between [epoch N] and the next loop iteration. Observed
-# on-device as consistent ~55s gaps. Cached here so re-probing happens
-# at most once per GRID_CHECK_INTERVAL seconds.
-GRID_CHECK_INTERVAL = 300  # seconds
-_grid_last_check = 0.0
-_grid_last_result = False
-
-
 def _grid_is_connected_cached():
-    global _grid_last_check, _grid_last_result
+    # Never blocks: grid.is_connected_cached() answers from the last probe and
+    # refreshes it in a background thread (DNS without a link can hang for 40s+,
+    # which used to show up as dead air between epochs).
     from pwnagotchi import grid
-    now = time.time()
-    if now - _grid_last_check > GRID_CHECK_INTERVAL:
-        try:
-            _grid_last_result = grid.is_connected()
-        except Exception as e:
-            logging.debug("[grid] is_connected failed: %s" % e)
-            _grid_last_result = False
-        _grid_last_check = now
-    return _grid_last_result
+    try:
+        return grid.is_connected_cached()
+    except Exception as e:
+        logging.debug("[grid] is_connected failed: %s" % e)
+        return False
 
 
 def _dispatch_internet_available(agent):

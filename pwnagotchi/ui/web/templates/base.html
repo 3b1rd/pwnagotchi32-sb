@@ -16,6 +16,8 @@
     {% block styles %}
     <link rel="stylesheet" href="/js/jquery.mobile/jquery.mobile-1.4.5.min.css"/>
     <link rel="stylesheet" type="text/css" href="/css/style.css"/>
+    {% if dark_theme %}<link rel="stylesheet" type="text/css" href="/css/dark.css"/>
+    <meta name="color-scheme" content="dark">{% endif %}
     <link rel="apple-touch-icon" href="/images/pwnagotchi.png">
     <link rel="icon" type="image/png" href="/images/pwnagotchi.png">    
     {% endblock %}
@@ -25,10 +27,10 @@
 
 {% block body %}
 <body>
-<div data-role="page">
+<div data-role="page" data-theme="{{ 'b' if dark_theme else 'a' }}">
 
     {% if error %}
-    <div id="error" class="error ui-content" data-role="popup" data-overlay-theme="a" data-theme="b">
+    <div id="error" class="error ui-content" data-role="popup" data-overlay-theme="a" data-theme="{{ 'a' if dark_theme else 'b' }}">
         <p>{{ error }}</p>
     </div>
     <script>

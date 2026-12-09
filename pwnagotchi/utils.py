@@ -109,6 +109,33 @@ def save_config(config, target):
     return True
 
 
+_BATTERY_LEGACY = {'pisugarx': 'pisugar', 'ups_lite': 'ups_lite', 'ups_hat_c': 'ups_hat_c'}
+_BATTERY_KEYS = ('rotation', 'default_display', 'lowpower_shutdown', 'lowpower_shutdown_level', 'shutdown_delay',
+                 'max_charge_voltage_protection', 'datetime_enabled', 'datetime_position', 'datetime_format')
+
+
+def migrate_battery_plugins(config):
+    """pisugarx, ups_lite and ups_hat_c are now one plugin, battery-center.
+    An enabled legacy section is translated so existing configs keep working."""
+    plugins = config.get('main', {}).get('plugins')
+    if not isinstance(plugins, dict):
+        return
+    new = plugins.setdefault('battery-center', {})
+    for old, ups in _BATTERY_LEGACY.items():
+        cfg = plugins.pop(old, None)
+        if not isinstance(cfg, dict) or not cfg.get('enabled', False) or new.get('enabled', False):
+            continue
+        new.update({k: v for k, v in cfg.items() if k in _BATTERY_KEYS})
+        if 'shutdown' in cfg:                       # ups_hat_c
+            new['lowpower_shutdown_level'] = cfg['shutdown']
+        if 'bat_x_coord' in cfg and 'bat_y_coord' in cfg:
+            new['position'] = [int(cfg['bat_x_coord']), int(cfg['bat_y_coord'])]
+        new['enabled'] = True
+        new['ups'] = ups
+        logging.warning("plugin '%s' is now part of 'battery-center'; using it with ups = \"%s\". "
+                        "Update your config (pwnygen) to silence this message.", old, ups)
+
+
 def load_config(args):
     default_config_path = os.path.dirname(args.config)
     if not os.path.exists(default_config_path):
@@ -187,6 +214,8 @@ def load_config(args):
             with open(conf) as toml_file:
                 additional_config = tomlkit.load(toml_file).unwrap()
                 config = merge_config(additional_config, config)
+
+    migrate_battery_plugins(config)
 
     # the very first step is to normalize the display name, so we don't need dozens of if/elif around
     if config['ui']['display']['type'] in ('inky', 'inkyphat'):
@@ -447,11 +476,16 @@ class StatusFile(object):
 
         if os.path.exists(path):
             self._updated = datetime.fromtimestamp(os.path.getmtime(path))
-            with open(path) as fp:
-                if data_format == 'json':
-                    self.data = json.load(fp)
-                else:
-                    self.data = fp.read()
+            try:
+                with open(path) as fp:
+                    if data_format == 'json':
+                        self.data = json.load(fp)
+                    else:
+                        self.data = fp.read()
+            except ValueError as e:
+                # truncated/corrupted state file (power loss): start from scratch
+                logging.warning("ignoring corrupted status file %s: %s", path, e)
+                self.data = None
 
     def data_field_or(self, name, default=""):
         if self.data is not None and name in self.data:

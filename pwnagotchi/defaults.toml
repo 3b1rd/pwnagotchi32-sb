@@ -36,6 +36,7 @@ token = ""
 reboot = false
 work_dir = "/opt/auto-update"
 update_pwnagotchi = true
+update_wheels = true
 pwnagotchi_repo = "3b1rd/pwnagotchi32-sb"
 pwnagotchi_branch = "main"
 
@@ -130,8 +131,11 @@ fields = "mem, cpu, temp, freq"
 enabled = false
 persist = true
 
-[main.plugins.pisugarx]
+[main.plugins.battery-center]
 enabled = false
+# which board you have: "pisugar" (2 / 2 Plus / 3), "ups_lite", "ups_hat_c" or "auto"
+ups = "pisugar"
+interval = 5
 rotation = false
 default_display = "percentage"
 lowpower_shutdown = true

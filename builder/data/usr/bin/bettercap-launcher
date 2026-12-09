@@ -9,8 +9,10 @@ if is_crypted_mode; then
   done
 fi
 
-# check if wifi driver is bugged
-if ! check_brcm; then
+load_iface_conf
+
+# check if the internal wifi driver is bugged (irrelevant for USB adapters)
+if [ "$PWN_IFACE_KIND" = "internal" ] && ! check_brcm; then
   if ! reload_brcm; then
     echo "Could not reload wifi driver. Reboot"
     reboot
@@ -18,11 +20,20 @@ if ! check_brcm; then
   sleep 10
 fi
 
-# start wlan0mon
+# start the monitor interface (wlan0mon by default)
 start_monitor_interface
 
 if is_auto_mode_no_delete; then
-  /usr/local/bin/bettercap -no-colors -caplet pwnagotchi-auto -iface wlan0mon
+  caplet=pwnagotchi-auto
 else
-  /usr/local/bin/bettercap -no-colors -caplet pwnagotchi-manual -iface wlan0mon
+  caplet=pwnagotchi-manual
 fi
+
+# The caplets name the monitor interface; point them at the configured one so
+# an old caplet on disk cannot override it.
+src=/usr/local/share/bettercap/caplets/$caplet.cap
+if [ -r "$src" ] && sed "s|^set wifi.interface .*|set wifi.interface $PWN_MON_IFACE|" "$src" >/run/pwnagotchi-bettercap.cap 2>/dev/null; then
+  caplet=/run/pwnagotchi-bettercap.cap
+fi
+
+exec /usr/local/bin/bettercap -no-colors -caplet "$caplet" -iface "$PWN_MON_IFACE"

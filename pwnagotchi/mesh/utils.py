@@ -28,6 +28,8 @@ class AsyncAdvertiser(object):
         }
         self._peers = {}
         self._closest_peer = None
+        self._adv_session = None
+        self._adv_pending = True
 
     def fingerprint(self):
         return self._keypair.fingerprint
@@ -39,12 +41,19 @@ class AsyncAdvertiser(object):
         self._advertisement['epoch'] = self._epoch.epoch
         grid.set_advertisement_data(self._advertisement)
 
+    def _push_advertisement(self):
+        # pwngrid-peer keeps the advertisement only in memory: after every
+        # restart it has to be sent again, otherwise the unit stays invisible.
+        grid.set_advertisement_data(self._advertisement)
+        grid.advertise(True)
+        self._adv_session = grid.session_id()
+        self._adv_pending = not grid.is_up()
+
     def start_advertising(self):
         if self._config['personality']['advertise']:
             _thread.start_new_thread(self._adv_poller, ())
 
-            grid.set_advertisement_data(self._advertisement)
-            grid.advertise(True)
+            self._push_advertisement()
             self._view.on_state_change('face', self._on_face_change)
         else:
             logging.warning("advertising is disabled")
@@ -70,15 +79,26 @@ class AsyncAdvertiser(object):
         # give the system a few seconds to start the first time so that any expressions
         # due to nearby units will be rendered properly
         time.sleep(20)
+        failures = 0
         while True:
+            delay = 3
             try:
-                logging.debug("polling pwngrid-peer for peers ...")
+                if self._adv_pending or grid.session_id() != self._adv_session:
+                    self._push_advertisement()
 
-                grid_peers = grid.peers()
+                grid_peers = grid.peers_checked()
+                if grid_peers is None:
+                    # service unreachable: keep the known peers, back off
+                    failures += 1
+                    time.sleep(min(3 * (failures + 1), 30))
+                    continue
+                failures = 0
                 new_peers = {}
 
                 self._closest_peer = None
                 for obj in grid_peers:
+                    if not isinstance(obj, dict):
+                        continue
                     peer = Peer(obj)
                     new_peers[peer.identity()] = peer
                     if self._closest_peer is None:
@@ -106,5 +126,6 @@ class AsyncAdvertiser(object):
             except Exception as e:
                 logging.warning("error while polling pwngrid-peer: %s" % e)
                 logging.debug(e, exc_info=True)
+                delay = 10
 
-            time.sleep(3)
+            time.sleep(delay)

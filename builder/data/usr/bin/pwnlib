@@ -22,23 +22,127 @@ reload_brcm() {
   return 0
 }
 
-# starts mon0
-start_monitor_interface() {
-  rfkill unblock all
-  ifconfig wlan0 up
-  iw dev wlan0 set power_save off
-  iw phy "$(iw phy | head -1 | cut -d" " -f2)" interface add wlan0mon type monitor
-  rfkill unblock all
-  ifconfig wlan0 down
-  ifconfig wlan0mon up
-  iw dev wlan0mon set power_save off
+# --- active wifi interface (written by `pwnygen`, option 2) ------------------
+# /etc/pwnagotchi/iface.env is plain KEY=VALUE so systemd can read it as well:
+#   PWN_IFACE_KIND=internal|usb   PWN_BASE_IFACE=wlan1   PWN_MON_IFACE=wlan1mon
+#   PWN_USB_MAC=aa:bb:..  (optional, survives wlanX renumbering)
+#   PWN_REG_DOMAIN=DE     (optional, needed for most 5 GHz channels)
+PWN_IFACE_CONF=/etc/pwnagotchi/iface.env
+
+# finds the wifi interface that owns this MAC (empty if not plugged in)
+iface_by_mac() {
+  local d
+  for d in /sys/class/net/*; do
+    [ -e "$d/phy80211" ] || [ -d "$d/wireless" ] || continue
+    if [ "$(tr 'A-F' 'a-f' <"$d/address" 2>/dev/null)" = "$(echo "$1" | tr 'A-F' 'a-f')" ]; then
+      basename "$d"
+      return 0
+    fi
+  done
+  return 1
 }
 
-# stops mon0
+load_iface_conf() {
+  PWN_IFACE_KIND=internal
+  PWN_BASE_IFACE=wlan0
+  PWN_MON_IFACE=wlan0mon
+  PWN_USB_MAC=
+  PWN_REG_DOMAIN=
+  # parse, don't source: only known keys are accepted
+  local key val
+  if [ -r "$PWN_IFACE_CONF" ]; then
+    while IFS='=' read -r key val; do
+      val=${val%%[[:space:]]*}
+      case "$key" in
+        PWN_IFACE_KIND|PWN_BASE_IFACE|PWN_MON_IFACE|PWN_USB_MAC|PWN_REG_DOMAIN) printf -v "$key" '%s' "$val" ;;
+      esac
+    done <"$PWN_IFACE_CONF"
+  fi
+  [ "$PWN_IFACE_KIND" = "usb" ] || PWN_IFACE_KIND=internal
+  [[ $PWN_REG_DOMAIN =~ ^[A-Z]{2}$ ]] || PWN_REG_DOMAIN=
+  local name_re='^[A-Za-z0-9_.-]{1,15}$'
+  [[ $PWN_BASE_IFACE =~ $name_re ]] || PWN_BASE_IFACE=wlan0
+  [[ $PWN_MON_IFACE =~ $name_re ]] || PWN_MON_IFACE=${PWN_BASE_IFACE}mon
+  if [ -n "$PWN_USB_MAC" ] && [ ! -d "/sys/class/net/$PWN_MON_IFACE" ]; then
+    local found
+    found=$(iface_by_mac "$PWN_USB_MAC") && PWN_BASE_IFACE=$found
+  fi
+}
+
+# phy name (phy0, phy1, ...) of an interface
+iface_phy() {
+  cat "/sys/class/net/$1/phy80211/name" 2>/dev/null
+}
+
+# starts the monitor interface
+start_monitor_interface() {
+  load_iface_conf
+  rfkill unblock all
+  [ -n "$PWN_REG_DOMAIN" ] && iw reg set "$PWN_REG_DOMAIN"
+
+  if [ "$PWN_IFACE_KIND" = "usb" ]; then
+    start_usb_monitor
+    return $?
+  fi
+
+  # internal chip. Pick the phy of the configured interface: with a dongle
+  # plugged in, "the first phy" is not necessarily the internal one.
+  local phy
+  phy=$(iface_phy "$PWN_BASE_IFACE")
+  [ -n "$phy" ] || phy=$(iw phy | head -1 | cut -d" " -f2)
+  ifconfig "$PWN_BASE_IFACE" up
+  iw dev "$PWN_BASE_IFACE" set power_save off
+  iw phy "$phy" interface add "$PWN_MON_IFACE" type monitor
+  rfkill unblock all
+  ifconfig "$PWN_BASE_IFACE" down
+  ifconfig "$PWN_MON_IFACE" up
+  iw dev "$PWN_MON_IFACE" set power_save off
+}
+
+# external USB adapter: switch it (not the internal chip) into monitor mode
+start_usb_monitor() {
+  local base=$PWN_BASE_IFACE mon=$PWN_MON_IFACE phy
+
+  if [ -d "/sys/class/net/$mon" ]; then
+    ip link set "$mon" up
+    iw dev "$mon" set power_save off 2>/dev/null
+    return 0
+  fi
+  if [ ! -d "/sys/class/net/$base" ]; then
+    echo "USB wifi adapter $base not found" >&2
+    return 1
+  fi
+
+  phy=$(iface_phy "$base")
+  ip link set "$base" down
+  if iw dev "$base" set type monitor 2>/dev/null; then
+    ip link set "$base" name "$mon"
+  elif [ -n "$phy" ] && iw phy "$phy" interface add "$mon" type monitor 2>/dev/null; then
+    :
+  else
+    echo "adapter $base does not support monitor mode" >&2
+    ip link set "$base" up
+    return 1
+  fi
+  rfkill unblock all
+  ip link set "$mon" up
+  iw dev "$mon" set power_save off 2>/dev/null
+  return 0
+}
+
+# stops the monitor interface
 stop_monitor_interface() {
-  ifconfig wlan0mon down && iw dev wlan0mon del
+  load_iface_conf
+  if [ "$PWN_IFACE_KIND" = "usb" ]; then
+    ip link set "$PWN_MON_IFACE" down
+    iw dev "$PWN_MON_IFACE" set type managed
+    ip link set "$PWN_MON_IFACE" name "$PWN_BASE_IFACE" 2>/dev/null
+    ip link set "$PWN_BASE_IFACE" up 2>/dev/null
+    return 0
+  fi
+  ifconfig "$PWN_MON_IFACE" down && iw dev "$PWN_MON_IFACE" del
   reload_brcm
-  ifconfig wlan0 up
+  ifconfig "$PWN_BASE_IFACE" up
 }
 
 # returns 0 if the specificed network interface is up

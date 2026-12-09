@@ -213,6 +213,10 @@ class View(object):
         self._state.has_element(key)
 
     def add_element(self, key, elem):
+        # Plugins hardcode color=BLACK; on an inverted screen that is black on
+        # black, so text elements follow the foreground colour instead.
+        if self._invert and isinstance(elem, (Text, LabeledValue)) and getattr(elem, 'color', None) == BLACK:
+            elem.color = self._fg_color
         self._state.add_element(key, elem)
 
     def remove_element(self, key):

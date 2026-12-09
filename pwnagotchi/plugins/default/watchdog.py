@@ -65,8 +65,25 @@ class Watchdog(plugins.Plugin):
     def _run(self, args, timeout=8):
         return subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
 
+    @staticmethod
+    def _iface_conf():
+        """Reads /etc/pwnagotchi/iface.env (written by pwnygen); {} if absent."""
+        conf = {}
+        try:
+            with open("/etc/pwnagotchi/iface.env") as fp:
+                for line in fp:
+                    key, sep, val = line.strip().partition("=")
+                    if sep and not key.startswith("#"):
+                        conf[key] = val.split()[0] if val.split() else ""
+        except OSError:
+            pass
+        return conf
+
     def _detect_brcmfmac(self):
-        path = "/sys/class/net/wlan0/device/driver"
+        conf = self._iface_conf()
+        if conf.get("PWN_IFACE_KIND") == "usb":
+            return False  # external adapter: never "recover" the internal Broadcom chip
+        path = "/sys/class/net/%s/device/driver" % (conf.get("PWN_BASE_IFACE") or "wlan0")
         try:
             if os.path.exists(path):
                 return os.path.basename(os.readlink(path)) == "brcmfmac"
@@ -195,8 +212,18 @@ class Watchdog(plugins.Plugin):
             self._diagnostics("Bettercap service inactive")
             self._restart_bettercap(); return
         self.bettercap_down_since = None
-        if self.brcmfmac and not self._exists():
-            self._brcmf_recovery("monitor interface missing"); return
+        if not self._exists():
+            if self.brcmfmac:
+                self._brcmf_recovery("monitor interface missing"); return
+            # external adapter unplugged / reset: the bettercap launcher recreates
+            # the monitor interface on start. Rate-limited, a missing dongle must not loop.
+            if now - getattr(self, "_missing_fix", 0) > 120:
+                self._missing_fix = now
+                logging.warning("[watchdog] monitor interface %s missing, restarting Bettercap", self.monitor_interface)
+                self._restart_bettercap()
+            else:
+                self._set("WAIT", "monitor interface missing")
+            return
         if self.blind_epochs >= self.blind_threshold:
             if not self._up() and self.brcmfmac:
                 self._brcmf_recovery("monitor interface down")

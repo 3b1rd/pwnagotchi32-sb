@@ -36,7 +36,7 @@ You can manage your device settings and files using the following paths:
 
 ## Terminal Commands
 You can interactively manage the core features, battery power modules, and states of your device directly from the CLI using the following built-in commands:
-* `pwnygen` - The most essential; launches an interactive generator to create or modify your config.toml configuration file. Answers are validated (screen model list via `?`, FPS, ports, API keys, URLs), the generated TOML is checked before writing, and the previous config is saved as `config.toml.bak-<timestamp>`. It also covers notifications (with handshake alerts and the daily digest), wpa-sec, GPS, portrait mode, memtemp, AI epochs on screen and session stats. This utility is also required for configuring PiSugar power management packages, triggering interactive **debconf** terminal windows to easily select your specific hardware revision.
+* `pwnygen` - The most essential; opens a menu: **1** creates or modifies your config.toml, **2** sets the **active Wi-Fi interface** (internal chip or a USB adapter, 2.4 GHz, 5 GHz or both - see *Active Wi-Fi Interface* below). `sudo pwnygen 1` / `sudo pwnygen 2` skip the menu. Option 1 generates your config.toml. Answers are validated (screen model list via `?`, FPS, ports, API keys, URLs), the generated TOML is checked before writing, and the previous config is saved as `config.toml.bak-<timestamp>`. It also covers notifications (with handshake alerts and the daily digest), wpa-sec, GPS, portrait mode, memtemp, AI epochs on screen and session stats. You also pick your battery board there (PiSugar, UPS Lite or UPS HAT (C)); for PiSugar it installs the bundled power management packages, triggering interactive **debconf** terminal windows to select your hardware revision.
 * `pwnystatus` - Displays the current operational status, active modes, and health metrics of the unit.
 * `pwnyauto` - Forces the device back into automatic scanning and network interaction mode.
 * `pwnykill` - Safely stops the main Pwnagotchi processes, AI scripts, and active routines.
@@ -64,6 +64,29 @@ The network reporting system has been overhauled to drastically improve user exp
 * **Modern API Backend**: The original grid API has been replaced with the modern `opwngrid.xyz` platform.
 * **Under-the-Hood Overhaul**: The core plugin architecture, internal reporting server, and binary components have been completely re-engineered.
 * **Process Isolation & Smart Caching**: Data processing is now decoupled from the main loops. This architectural separation and aggressive caching eliminate the legacy system lag and idle bugs that previously caused freezes or slow performance at the beginning of a new epoch.
+
+### Pwngrid stability (32.236)
+The whole pwngrid stack (`pwngrid` binary service, `pwnagotchi/grid.py`, the `grid` plugin, identity handling) was reviewed. Main fixes:
+* **Identity safety**: an I/O error (full or read-only SD card) while reading keys used to delete `id_rsa`, which changes your unit's fingerprint. Keys are now only ever moved aside (`*.corrupt-<time>`) when they are really invalid, and key generation is bounded instead of looping forever.
+* **Re-advertising**: pwngrid-peer keeps the advertisement only in memory, so after any restart the unit stayed invisible until pwnagotchi restarted. The poller now detects a returning peer and sends it again; a short outage no longer reports every friend as lost.
+* **Reports**: an ESSID containing `_` made the plugin crash on every cycle and stopped all later reports; new handshakes were also hidden after you deleted old ones. A report is only marked as sent when pwngrid really accepted it.
+* **No more stalls**: the connectivity check no longer blocks the main loop (DNS timeouts were ineffective) or web requests, and the auto-restart of `pwngrid-peer` only acts after repeated refusals, never during an update or while the monitor interface is missing, and checks that the restart worked.
+* **Less log spam**: repeated errors are logged once per minute; HTTP bodies are no longer dumped; an `iface.env` aware `pwngrid-peer.service` creates its log directory.
+
+### Active Wi-Fi Interface (32.236)
+`sudo pwnygen 2` lists the Wi-Fi adapters found (driver, internal/USB, bands, monitor support), lets you pick one and the band (2.4 GHz, 5 GHz or both), asks for your country code (needed for 5 GHz) and writes `/etc/pwnagotchi/iface.env` plus the drop-in `/etc/pwnagotchi/conf.d/iface.toml` (interface names, watchdog and the channel list; channels the adapter cannot transmit on are left out, 6 GHz is not used). It can restart bettercap, pwngrid-peer and pwnagotchi for you. With a USB adapter the internal chip stays untouched; the watchdog no longer runs the Broadcom recovery for it and restarts bettercap if the dongle disappears. To go back, delete both files and restart. These changes also touch `/usr/bin/pwnlib`, `bettercap-launcher` and `pwngrid-peer.service`, which auto-update does not replace: on an existing install run `sudo python3 setup.py install` from the repository (pwnygen warns if they are old).
+
+### Dark web UI (32.236)
+With `ui.invert = true` the web interface (all tabs, and pages served by plugins) uses a dark theme. Text drawn by plugins on the e-ink/OLED screen follows the inverted colors as well.
+
+### Battery Center (32.236)
+`battery-center` replaces `pisugarx`, `ups_lite` and `ups_hat_c`: one plugin, one setting.
+```toml
+[main.plugins.battery-center]
+enabled = true
+ups = "pisugar"   # pisugar (2 / 2 Plus / 3) | ups_lite | ups_hat_c | auto
+```
+The percentage is shown the same way and in the same place for every board (`BAT`, or `CHG` while charging); the optional clock (`datetime_enabled`, `datetime_position`, `datetime_format`) is unchanged. A single background thread reads the board, so drawing the screen never waits for I2C. Old `pisugarx`, `ups_lite` and `ups_hat_c` sections are translated automatically (with a warning). Low-battery shutdown (`lowpower_shutdown`, `lowpower_shutdown_level`) now works for all boards and needs three consecutive low readings while not charging. Author: 3b1rd (hardware code credits are kept in the plugin header).
 
 ## Plugins
 Countless fixes have been implemented across the entire plugin ecosystem. Since it is impossible to list every tweak, you can check full details in the [main image repository](https://github.com/3b1rd/pwnagotchi32-sb/) or browse comprehensive descriptions in the [dedicated plugins repository](https://github.com/3b1rd/pwnagotchi32-plugins/).
@@ -105,7 +128,7 @@ When connected, the `control` UI automatically updates the status line to `WAN: 
 
 ### Notifications & Daily Digest
 
-Three subsystems (`watchdog`, `auto-update`, `pisugarx`) can push a short, best-effort notification through a shared `pwnagotchi.notify` helper whenever something important happens: a watchdog-triggered reboot (or a suppressed one, when the reboot budget is exhausted), an applied update, or a critical-battery shutdown. It is disabled by default and adds nothing to the UI; it simply fires a background HTTP request, so it can never block or crash the caller.
+Three subsystems (`watchdog`, `auto-update`, `battery-center`) can push a short, best-effort notification through a shared `pwnagotchi.notify` helper whenever something important happens: a watchdog-triggered reboot (or a suppressed one, when the reboot budget is exhausted), an applied update, or a critical-battery shutdown. It is disabled by default and adds nothing to the UI; it simply fires a background HTTP request, so it can never block or crash the caller.
 
 1. **Enable it in `/etc/pwnagotchi/config.toml`:**
    ```toml
@@ -140,9 +163,11 @@ Three subsystems (`watchdog`, `auto-update`, `pisugarx`) can push a short, best-
 
 ### Auto-Update
 
-The `auto-update` plugin checks for updates when internet access is available. It supports GitHub Releases for `bettercap` and `pwngrid`, plus source-based updates for the Pwnagotchi package and the bundled `pwnagotchi` and `pwnygen` executables.
+The `auto-update` plugin checks for updates when internet access is available. It supports GitHub Releases for `bettercap` and `pwngrid`, plus source-based updates for the Pwnagotchi package, the bundled `pwnagotchi` and `pwnygen` executables and the Python dependencies (prebuilt wheels, see below).
 
-The bundled executables are downloaded from `bin/pwnagotchi` and `bin/pwnygen` in the configured repository and installed to `/usr/local/bin/`. Package and executable update states are tracked independently.
+The bundled executables are downloaded from `bin/pwnagotchi` and `bin/pwnygen` in the configured repository and installed to `/usr/local/bin/`. Package, executable and wheel update states are tracked independently.
+
+**Python wheels.** The plugin reads `requirements.txt` from the same commit, skips lines whose environment marker does not match the device (for example the `armv6l` torch wheels on other boards), and compares every requirement with what is installed. A package that is missing or whose version does not satisfy the requirement is installed with `pip install --only-binary=:all:` - only ready-made wheels from PyPI/piwheels (or the direct `https://...whl` URL from `requirements.txt`), nothing is ever compiled on the Pi. Packages are installed one by one, so a missing wheel for one of them does not block the rest; failed ones are retried on the next check. Wheels are installed before the package code, and the service is restarted afterwards.
 
 1. **Enable it in `/etc/pwnagotchi/config.toml`:**
    ```toml
@@ -153,6 +178,7 @@ The bundled executables are downloaded from `bin/pwnagotchi` and `bin/pwnygen` i
    token = ""
    reboot = false
    update_pwnagotchi = true
+   update_wheels = true
    pwnagotchi_repo = "3b1rd/pwnagotchi32-sb"
    pwnagotchi_branch = "main"
    ```
@@ -164,6 +190,8 @@ The bundled executables are downloaded from `bin/pwnagotchi` and `bin/pwnygen` i
    - `token` - optional GitHub API token.
    - `reboot` - defaults to `false`; source-based updates restart the Pwnagotchi service instead of rebooting the device.
    - `update_pwnagotchi` - enables updates for the Python package and the bundled `pwnagotchi`/`pwnygen` executables.
+   - `update_wheels` - with `update_pwnagotchi`, also bring the Python dependencies in line with `requirements.txt` (default `true`).
+   - `wheel_index` - optional extra pip index URL for wheels (the image already uses piwheels through `/etc/pip.conf`).
    - `pwnagotchi_repo` / `pwnagotchi_branch` - source repository and branch; default to `3b1rd/pwnagotchi32-sb` and `main`.
    - `pwnagotchi_dir` - optional override for the installed Python package directory.
    - `work_dir` - optional staging directory; defaults to `/opt/auto-update`.
@@ -175,6 +203,7 @@ The bundled executables are downloaded from `bin/pwnagotchi` and `bin/pwnygen` i
 |---|---|---|
 | `bettercap`, `pwngrid` | Their GitHub Releases | `/usr/local/bin/` |
 | Pwnagotchi package | Latest commit on the configured branch | Detected installed `pwnagotchi/` package |
+| Python dependencies | `requirements.txt` of that commit, prebuilt wheels only | System Python (`pip`) |
 | `pwnagotchi`, `pwnygen` | `bin/` at the selected repository commit | `/usr/local/bin/` |
 
 **Safety and recovery:**
@@ -183,7 +212,7 @@ The bundled executables are downloaded from `bin/pwnagotchi` and `bin/pwnygen` i
 - Source-based executables are validated before installation and receive executable permissions.
 - The package is syntax-checked before replacement. Previous files are backed up, and the updater attempts to roll back failed replacements.
 - Update state is tracked separately, so a failed target can be retried without blocking other updates.
-- Only the managed package directory and named executables are replaced; system dependencies and service definitions are not updated. Keep custom plugins in `/home/pi/custom_plugins/`.
+- Only the managed package directory, named executables and the Python packages listed in `requirements.txt` are touched (wheels only, never compiled); apt packages and service definitions are not updated. Keep custom plugins in `/home/pi/custom_plugins/`.
 
 Logs use the `[update]` prefix. Follow them with `pwnylog`.
 
